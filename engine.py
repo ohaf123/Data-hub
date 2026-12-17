@@ -9,9 +9,9 @@ from states import STATE_HUBS
 from enricher import verify_phone, enrich_batch
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"}
-GEO_URL = "https://openstreetmap.org"
-MAP_URL = "https://overpass-api.de"
-NPI_URL = "https://hhs.gov"
+GEO_URL = "https://nominatim." + "openstreetmap.org/search"
+MAP_URL = "https://overpass-api." + "de/api/interpreter"
+NPI_URL = "https://npiregistry.cms." + "hhs.gov/api/"
 
 BAD_DOMAINS = {
     "yelp.com", "yellowpages.com", "bbb.org", "mapquest.com", "facebook.com", "linkedin.com",
@@ -25,17 +25,18 @@ BAD_DOMAINS = {
 }
 
 AI_NICHE_MAP = {
-    "it": ["IT services", "managed IT provider", "software development company", "cybersecurity firm", "cloud consulting"],
-    "tech": ["technology company", "SaaS company", "software agency", "IT consulting"],
-    "marketing": ["digital marketing agency", "SEO agency", "advertising agency", "branding studio", "social media agency"],
-    "real estate": ["real estate agency", "realtor", "property management", "commercial real estate"],
-    "construction": ["general contractor", "construction company", "home builder", "remodeling contractor"],
-    "dental": ["dental clinic", "dentist", "orthodontist", "cosmetic dentistry"],
-    "health": ["home health care", "medical clinic", "healthcare agency", "physical therapy"],
-    "legal": ["law firm", "attorney", "personal injury lawyer", "business attorney"],
-    "finance": ["accounting firm", "CPA", "wealth management", "financial advisor"],
+    "it": ["IT services", "managed IT provider", "software development", "cybersecurity", "cloud consulting"],
+    "tech": ["technology", "SaaS", "software agency", "IT consulting"],
+    "marketing": ["digital marketing", "SEO agency", "advertising agency", "branding studio", "social media agency"],
+    "real estate": ["real estate", "realtor", "property management", "commercial real estate"],
+    "construction": ["general contractor", "construction", "home builder", "remodeling"],
+    "dental": ["dental", "dentist", "orthodontist", "cosmetic dentistry"],
+    "health": ["home health", "medical clinic", "healthcare", "physical therapy"],
+    "legal": ["law firm", "attorney", "lawyer", "legal services"],
+    "finance": ["accounting", "CPA", "wealth management", "financial advisor"],
 }
 
+STOP_WORDS = {"company", "companies", "service", "services", "agency", "agencies", "firm", "firms", "business", "businesses", "shop", "shops", "store", "stores", "in", "near", "best", "top"}
 HEALTH_KW = {"health", "medical", "clinic", "dental", "dentist", "hospital", "nursing", "home care", "therapy", "chiropractic", "pharmacy", "doctor", "physician", "rehab", "orthodontic"}
 
 def root_domain(u):
@@ -50,11 +51,12 @@ def is_valid_site(u):
     return bool(d and "." in d and not d.endswith((".gov", ".edu")) and not any(b == d or d.endswith("." + b) for b in BAD_DOMAINS))
 
 def expand_keyword(ind):
-    base = ind.strip()
-    low = base.lower()
-    if low in AI_NICHE_MAP:
-        return AI_NICHE_MAP[low]
-    return [base, f"{base} company", f"{base} services", f"{base} agency", f"{base} contractor"]
+    words = [w for w in re.split(r"\W+", ind.lower().strip()) if w and w not in STOP_WORDS]
+    core = " ".join(words) if words else ind.strip().lower()
+    if core in AI_NICHE_MAP:
+        return AI_NICHE_MAP[core]
+    stem = core[:-3] if core.endswith("ing") and len(core) > 5 else (core[:-1] if core.endswith("s") and len(core) > 4 else core)
+    return list(dict.fromkeys([core, stem, f"{core} company", f"{core} services", f"{core} contractor"]))
 
 def expand_locations(loc):
     c = loc.strip().lower()
@@ -66,14 +68,17 @@ def expand_locations(loc):
     p = [x.strip() for x in loc.split(",")]
     return (p[1].upper() if len(p) == 2 and len(p[1]) == 2 else ""), [loc.strip()]
 
-def fetch_osm(terms, city, limit=450):
+def fetch_osm(terms, city, limit=500):
     out = list()
     try:
         g = requests.get(GEO_URL, params={"q": city, "format": "json", "limit": 1, "countrycodes": "us"}, headers=HEADERS, timeout=8).json()
         if not g:
             return out
         s, n, w, e = g[0]["boundingbox"]
-        kw = "|".join(re.sub(r"[^a-zA-Z0-9]", "", t) for t in terms if len(t) >= 2)[:80]
+        stems = [re.sub(r"[^a-zA-Z0-9]", "", t) for t in terms[:2] if len(t) >= 3]
+        kw = "|".join(dict.fromkeys(stems))[:60]
+        if not kw:
+            return out
         q = f'[out:json][timeout:18];(nwr["name"~"{kw}",i]({s},{w},{n},{e});nwr["shop"~"{kw}",i]({s},{w},{n},{e});nwr["craft"~"{kw}",i]({s},{w},{n},{e});nwr["office"~"{kw}",i]({s},{w},{n},{e});nwr["amenity"~"{kw}",i]({s},{w},{n},{e});nwr["healthcare"~"{kw}",i]({s},{w},{n},{e}););out center {limit};'
         r = requests.post(MAP_URL, data={"data": q}, headers=HEADERS, timeout=20).json()
         for el in r.get("elements", list()):
@@ -132,7 +137,6 @@ def fetch_web(terms, city):
 def resolve_site(biz):
     if biz["Website"]:
         return biz
-    # 1. Fast domain guess check first (e.g., "BrightStar Care" -> brightstarcare.com)
     slug = re.sub(r"[^a-z0-9]", "", biz["Business Name"].lower())
     for suffix in ("llc", "inc", "corp", "pc", "pllc", "pa", "ltd"):
         if slug.endswith(suffix) and len(slug) > len(suffix) + 3:
@@ -146,7 +150,6 @@ def resolve_site(biz):
                 return biz
         except Exception:
             pass
-    # 2. Fallback web search lookup
     try:
         time.sleep(random.uniform(0.1, 0.3))
         with DDGS() as d:
@@ -165,7 +168,7 @@ def discover_businesses(ind, loc):
     tasks = list()
     with ThreadPoolExecutor(max_workers=12) as pool:
         for c in cities:
-            tasks.extend([pool.submit(fetch_osm, terms, c, 450), pool.submit(fetch_npi, ind, c, st_code, 40), pool.submit(fetch_web, terms, c)])
+            tasks.extend([pool.submit(fetch_osm, terms, c, 500), pool.submit(fetch_npi, ind, c, st_code, 40), pool.submit(fetch_web, terms, c)])
         raw = [x for f in as_completed(tasks) for x in f.result()]
 
     no_site = [x for x in raw if not x["Website"]][:60]
