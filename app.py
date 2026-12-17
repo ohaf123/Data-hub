@@ -216,3 +216,125 @@ def search_web(industry, city, max_results=120):
             for q in queries:
                 for r in ddgs.text(q, region="us-en", max_results=max_results // len(queries)):
                     href = r.get("href", "")
+                    title = r.get("title", "").split("|")[0].split("-")[0].strip()
+                    dom = root_domain(href)
+                    if is_valid_business_site(href) and dom not in seen:
+                        seen.add(dom)
+                        results.append({
+                            "Business Name": title or dom,
+                            "Website": f"{urlparse(href).scheme}://{urlparse(href).netloc}",
+                            "Phone": "",
+                            "Location": city,
+                        })
+    except Exception:
+        pass
+    return results
+
+
+def enrich_business(biz):
+    url = biz["Website"]
+    emails, phones = set(), set()
+    socials = {"LinkedIn": "", "Facebook": "", "Instagram": ""}
+    if biz["Phone"]:
+        phones.add(biz["Phone"])
+
+    if not url:
+        biz.update({"Email": "", "LinkedIn": "", "Facebook": "", "Instagram": ""})
+        return biz
+
+    pages = [url, urljoin(url, "/contact"), urljoin(url, "/contact-us"), urljoin(url, "/about")]
+    for page in pages:
+        try:
+            r = requests.get(page, headers=HEADERS, timeout=6, allow_redirects=True)
+            if r.status_code != 200 or "text/html" not in r.headers.get("Content-Type", ""):
+                continue
+            html = r.text
+            for e in EMAIL_RE.findall(html):
+                if not any(x in e.lower() for x in ["sentry", "example", ".png", ".jpg", "wixpress"]):
+                    emails.add(e.lower())
+            for p in PHONE_RE.findall(html):
+                phones.add(p)
+
+            soup = BeautifulSoup(html, "html.parser")
+            for a in soup.find_all("a", href=True):
+                href = a["href"].strip()
+                low = href.lower()
+                if "linkedin.com" in low and not socials["LinkedIn"]:
+                    socials["LinkedIn"] = href.split("?")[0]
+                elif "facebook.com" in low and "sharer" not in low and not socials["Facebook"]:
+                    socials["Facebook"] = href.split("?")[0]
+                elif "instagram.com" in low and not socials["Instagram"]:
+                    socials["Instagram"] = href.split("?")[0]
+            if emails and any(socials.values()):
+                break
+        except Exception:
+            continue
+
+    biz["Email"] = ", ".join(sorted(emails)[:2])
+    biz["Phone"] = ", ".join(sorted(phones)[:2])
+    biz["LinkedIn"] = socials["LinkedIn"]
+    biz["Facebook"] = socials["Facebook"]
+    biz["Instagram"] = socials["Instagram"]
+    return biz
+
+
+st.title("🔎 US Business & Social Intelligence Portal")
+st.caption("Multi-source U.S. business discovery across OpenStreetMap, U.S. NPI Registry, and live web indexes")
+
+col1, col2, col3 = st.columns([2, 2, 1])
+with col1:
+    industry = st.text_input("Industry or Keyword", placeholder="e.g. Home Health, Roofing, Marketing Agency")
+with col2:
+    location = st.text_input("US City or Full State", placeholder="e.g. Austin, TX or Texas or TX")
+with col3:
+    st.write("")
+    st.write("")
+    run = st.button("Search Businesses", type="primary", use_container_width=True)
+
+if run:
+    if not industry or not location:
+        st.warning("Please enter both an industry and a US city or state.")
+    else:
+        state_code, target_cities = expand_locations(location)
+        with st.spinner(f"Querying 3 live data engines across {len(target_cities)} U.S. hub(s)..."):
+            raw_records = []
+            for city in target_cities:
+                raw_records.extend(search_osm(industry, city))
+                raw_records.extend(search_web(industry, city))
+                raw_records.extend(search_npi(industry, city, state_code))
+
+            merged = {}
+            for item in raw_records:
+                dom = root_domain(item["Website"])
+                key = dom if dom else f"npi_{item['Business Name'].lower()}_{item['Location'].lower()}"
+                if key not in merged:
+                    merged[key] = item
+
+            candidates = list(merged.values())
+
+        if not candidates:
+            st.error("No businesses found. Try a broader city or industry keyword.")
+        else:
+            progress = st.progress(0, text=f"Scanning {len(candidates)} businesses for emails & social profiles...")
+            enriched = []
+            with ThreadPoolExecutor(max_workers=15) as pool:
+                futures = [pool.submit(enrich_business, c) for c in candidates]
+                for i, fut in enumerate(as_completed(futures), 1):
+                    enriched.append(fut.result())
+                    progress.progress(i / len(candidates), text=f"Enriched {i}/{len(candidates)} businesses...")
+            progress.empty()
+
+            df = pd.DataFrame(enriched)[
+                ["Business Name", "Website", "Email", "Phone", "LinkedIn", "Facebook", "Instagram", "Location"]
+            ]
+            st.success(f"Found {len(df)} unique U.S. businesses for '{industry}' in {location}")
+            st.dataframe(df, use_container_width=True, hide_index=True)
+
+            csv = df.to_csv(index=False).encode("utf-8")
+            st.download_button(
+                "⬇️ Download Results (CSV)",
+                data=csv,
+                file_name=f"{industry}_{location}_leads.csv".replace(" ", "_").lower(),
+                mime="text/csv",
+            )
+
