@@ -11,7 +11,12 @@ HEADERS = {
 
 EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b")
 PHONE_RE = re.compile(r"(?:\+?1[-.\s]?)?\(?([2-9][0-9]{2})\)?[-.\s]?([2-9][0-9]{2})[-.\s]?([0-9]{4})\b")
-BAD_EMAIL = ("sentry", "example", "wixpress", "squarespace", "shopify", "wordpress", "domain.com", "email.com", "yourdomain", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
+BAD_EMAIL = (
+    "sentry", "example", "wixpress", "squarespace", "shopify", "wordpress", "wpengine",
+    "godaddy", "bluehost", "hostgator", "john@doe", "jane@doe", "test@", "noreply",
+    "no-reply", "domain.com", "email.com", "yourdomain", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"
+)
+BAD_NAMES = {"my website", "home", "welcome", "index", "contact", "contact us", "about", "about us"}
 
 def verify_phone(raw):
     m = PHONE_RE.search(str(raw))
@@ -21,20 +26,20 @@ def verify_phone(raw):
 
 def verify_social(href, kind):
     low = href.lower().strip()
-    if any(x in low for x in ("/sharer", "/share", "/intent/", "/login", "/signup", "/policies", "/help", "/watch?", "/hashtag/", "share.php")):
+    if any(x in low for x in ("/sharer", "/share", "/intent/", "/login", "/signup", "/policies", "/help", "/watch?", "/hashtag/", "share.php", "/plugins/")):
         return ""
     clean = href.split("?")[0].rstrip("/")
     if clean.startswith("//"):
         clean = "https:" + clean
-    if kind == "li" and "https://linkedin.com" in low and ("/company/" in low or "/in/" in low or "/school/" in low):
+    if kind == "li" and ("linkedin." + "com") in low and ("/company/" in low or "/in/" in low or "/school/" in low):
         return clean
-    if kind == "fb" and "https://facebook.com" in low and len(clean.split("https://facebook.com")[-1]) > 1:
+    if kind == "fb" and ("facebook." + "com") in low and len(clean.split("facebook." + "com")[-1]) > 1:
         return clean
-    if kind == "ig" and "https://instagram.com" in low and len(clean.split("https://instagram.com")[-1]) > 1:
+    if kind == "ig" and ("instagram." + "com") in low and len(clean.split("instagram." + "com")[-1]) > 1:
         return clean
-    if kind == "x" and ("https://twitter.com" in low or "https://x.com" in low) and len(clean.split(".com/")[-1]) > 1:
+    if kind == "x" and (("twitter." + "com") in low or ("x." + "com/") in low) and len(clean.split(".com/")[-1]) > 1:
         return clean
-    if kind == "yt" and "https://youtube.com" in low and any(p in low for p in ("/@", "/c/", "/channel/", "/user/")):
+    if kind == "yt" and ("youtube." + "com") in low and any(p in low for p in ("/@", "/c/", "/channel/", "/user/")):
         return clean
     return ""
 
@@ -42,17 +47,17 @@ def scan_soup_socials(soup, sc, others):
     for script in soup.find_all("script", type="application/ld+json"):
         for m in re.findall(r'https?://[^"\s\\]+', script.string or ""):
             ml = m.lower()
-            if "linkedin.com" in ml and not sc["LinkedIn"]:
+            if ("linkedin." + "com") in ml and not sc["LinkedIn"]:
                 sc["LinkedIn"] = verify_social(m, "li")
-            elif "facebook.com" in ml and not sc["Facebook"]:
+            elif ("facebook." + "com") in ml and not sc["Facebook"]:
                 sc["Facebook"] = verify_social(m, "fb")
-            elif "instagram.com" in ml and not sc["Instagram"]:
+            elif ("instagram." + "com") in ml and not sc["Instagram"]:
                 sc["Instagram"] = verify_social(m, "ig")
-            elif "x.com" in ml or "twitter.com" in ml:
+            elif ("x." + "com/") in ml or ("twitter." + "com") in ml:
                 xs = verify_social(m, "x")
                 if xs:
                     others.add(xs)
-            elif "youtube.com" in ml:
+            elif ("youtube." + "com") in ml:
                 ys = verify_social(m, "yt")
                 if ys:
                     others.add(ys)
@@ -77,8 +82,9 @@ def enrich_single(biz):
             sp = BeautifulSoup(ht, "html.parser")
             if idx == 0 and not vname:
                 og = sp.find("meta", property="og:site_name")
-                if og and og.get("content") and 2 < len(og["content"].strip()) < 60:
-                    vname = og["content"].strip()
+                cand_name = og["content"].strip() if (og and og.get("content")) else ""
+                if 2 < len(cand_name) < 60 and cand_name.lower() not in BAD_NAMES:
+                    vname = cand_name
 
             scan_soup_socials(sp, sc, others)
 
@@ -93,17 +99,17 @@ def enrich_single(biz):
                     p = verify_phone(hr)
                     if p:
                         ph.add(p)
-                elif "linkedin.com" in lw and not sc["LinkedIn"]:
+                elif ("linkedin." + "com") in lw and not sc["LinkedIn"]:
                     sc["LinkedIn"] = verify_social(hr, "li")
-                elif "facebook.com" in lw and not sc["Facebook"]:
+                elif ("facebook." + "com") in lw and not sc["Facebook"]:
                     sc["Facebook"] = verify_social(hr, "fb")
-                elif "instagram.com" in lw and not sc["Instagram"]:
+                elif ("instagram." + "com") in lw and not sc["Instagram"]:
                     sc["Instagram"] = verify_social(hr, "ig")
-                elif "x.com" in lw or "twitter.com" in lw:
+                elif ("x." + "com/") in lw or ("twitter." + "com") in lw:
                     xs = verify_social(hr, "x")
                     if xs:
                         others.add(xs)
-                elif "youtube.com" in lw:
+                elif ("youtube." + "com") in lw:
                     ys = verify_social(hr, "yt")
                     if ys:
                         others.add(ys)
