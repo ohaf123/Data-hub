@@ -1,4 +1,6 @@
+import random
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urljoin, urlparse
 import requests
@@ -7,7 +9,7 @@ from ddgs import DDGS
 from states import STATE_HUBS
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
     "Accept-Language": "en-US,en;q=0.9",
 }
 
@@ -76,25 +78,40 @@ def expand_locations(location):
     return state_code, [location.strip()]
 
 
-def fetch_osm(industry, city, limit=250):
+def fetch_osm_targeted(industry, city, limit=500):
     found = []
     try:
         geo = requests.get(GEO_URL, params={"q": city, "format": "json", "limit": 1, "countrycodes": "us"}, headers=HEADERS, timeout=8).json()
         if not geo:
             return found
         s, n, w, e = geo[0]["boundingbox"]
-        q = f'[out:json][timeout:15];(node["name"]["website"]({s},{w},{n},{e});way["name"]["website"]({s},{w},{n},{e});node["name"]["contact:website"]({s},{w},{n},{e});way["name"]["contact:website"]({s},{w},{n},{e}););out center {limit};'
-        resp = requests.post(MAP_URL, data={"data": q}, headers=HEADERS, timeout=16).json()
-        tokens = [t for t in re.split(r"\W+", industry.lower()) if len(t) > 2]
+        safe_kw = re.sub(r"[^a-zA-Z0-9\s]", "", industry).strip().replace(" ", "|")
+        q = f"""
+        [out:json][timeout:20];
+        (
+          nwr["name"~"{safe_kw}",i]({s},{w},{n},{e});
+          nwr["shop"~"{safe_kw}",i]({s},{w},{n},{e});
+          nwr["craft"~"{safe_kw}",i]({s},{w},{n},{e});
+          nwr["office"~"{safe_kw}",i]({s},{w},{n},{e});
+          nwr["amenity"~"{safe_kw}",i]({s},{w},{n},{e});
+          nwr["healthcare"~"{safe_kw}",i]({s},{w},{n},{e});
+        );
+        out center {limit};
+        """
+        resp = requests.post(MAP_URL, data={"data": q}, headers=HEADERS, timeout=22).json()
         for el in resp.get("elements", []):
             tags = el.get("tags", {})
             name = tags.get("name", "").strip()
             site = (tags.get("website") or tags.get("contact:website") or "").strip()
-            searchable = f"{name} {' '.join(str(v) for v in tags.values())}".lower()
-            if name and site and any(t in searchable for t in tokens):
+            phone = clean_phone(tags.get("phone") or tags.get("contact:phone") or "")
+            if not name:
+                continue
+            if site:
                 site = site if site.startswith("http") else "https://" + site
                 if is_valid_site(site):
-                    found.append({"Business Name": name, "Website": f"{urlparse(site).scheme}://{urlparse(site).netloc}", "Phone": clean_phone(tags.get("phone") or tags.get("contact:phone") or ""), "Location": city})
+                    found.append({"Business Name": name, "Website": f"{urlparse(site).scheme}://{urlparse(site).netloc}", "Phone": phone, "Location": city})
+            elif phone:
+                found.append({"Business Name": name, "Website": "", "Phone": phone, "Location": city})
     except Exception:
         pass
     return found
@@ -120,30 +137,40 @@ def fetch_npi(industry, city, state_code, limit=200):
     return found
 
 
-def fetch_web_query(query, city, max_res=35):
+def fetch_web_batch(industry, city):
     found = []
-    try:
-        with DDGS() as ddgs:
-            for r in ddgs.text(query, region="us-en", max_results=max_res):
-                href = r.get("href", "")
-                if is_valid_site(href):
-                    raw_title = re.split(r"[|\-\–\—:]", r.get("title", ""))[0].strip()
-                    dom = root_domain(href)
-                    found.append({"Business Name": raw_title if 2 < len(raw_title) < 65 else dom, "Website": f"{urlparse(href).scheme}://{urlparse(href).netloc}", "Phone": clean_phone(r.get("body", "")), "Location": city})
-    except Exception:
-        pass
+    queries = [
+        f'"{industry}" "{city}" contact',
+        f'{industry} companies in {city}',
+        f'{industry} services {city} official site',
+        f'best {industry} {city}',
+        f'{industry} contractors agencies {city}',
+        f'{industry} near {city} email phone',
+    ]
+    backends = ["auto", "html", "lite"]
+    for idx, q in enumerate(queries):
+        try:
+            time.sleep(random.uniform(0.25, 0.6))
+            with DDGS() as ddgs:
+                for r in ddgs.text(q, region="us-en", backend=backends[idx % len(backends)], max_results=50):
+                    href = r.get("href", "")
+                    if is_valid_site(href):
+                        raw_title = re.split(r"[|\-\–\—:]", r.get("title", ""))[0].strip()
+                        dom = root_domain(href)
+                        found.append({"Business Name": raw_title if 2 < len(raw_title) < 65 else dom, "Website": f"{urlparse(href).scheme}://{urlparse(href).netloc}", "Phone": clean_phone(r.get("body", "")), "Location": city})
+        except Exception:
+            continue
     return found
 
 
 def discover_businesses(industry, location):
     state_code, cities = expand_locations(location)
     tasks = []
-    with ThreadPoolExecutor(max_workers=12) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         for city in cities:
-            tasks.append(pool.submit(fetch_osm, industry, city, 250))
+            tasks.append(pool.submit(fetch_osm_targeted, industry, city, 500))
             tasks.append(pool.submit(fetch_npi, industry, city, state_code, 200))
-            for q in [f'"{industry}" "{city}" "contact"', f'{industry} companies in {city}', f'{industry} services {city} official site', f'top {industry} {city}']:
-                tasks.append(pool.submit(fetch_web_query, q, city, 35))
+            tasks.append(pool.submit(fetch_web_batch, industry, city))
         raw = []
         for fut in as_completed(tasks):
             raw.extend(fut.result())
@@ -151,11 +178,14 @@ def discover_businesses(industry, location):
     deduped = {}
     for item in raw:
         dom = root_domain(item["Website"])
-        key = dom if dom else f"npi_{re.sub(r'[^a-z0-9]', '', item['Business Name'].lower())}_{item['Location']}"
+        key = dom if dom else f"dir_{re.sub(r'[^a-z0-9]', '', item['Business Name'].lower())}_{item['Location']}"
         if key not in deduped:
             deduped[key] = item
-        elif not deduped[key]["Phone"] and item["Phone"]:
-            deduped[key]["Phone"] = item["Phone"]
+        else:
+            if not deduped[key]["Website"] and item["Website"]:
+                deduped[key]["Website"] = item["Website"]
+            if not deduped[key]["Phone"] and item["Phone"]:
+                deduped[key]["Phone"] = item["Phone"]
     return list(deduped.values()), len(cities)
 
 
@@ -206,43 +236,3 @@ def enrich_single(biz):
                     ph = clean_phone(href)
                     if ph:
                         phones.add(ph)
-                elif "linkedin.com" in low and not socials["LinkedIn"]:
-                    socials["LinkedIn"] = clean_social(href, "linkedin")
-                elif "facebook.com" in low and not socials["Facebook"]:
-                    socials["Facebook"] = clean_social(href, "facebook")
-                elif "instagram.com" in low and not socials["Instagram"]:
-                    socials["Instagram"] = clean_social(href, "instagram")
-
-            for e in EMAIL_RE.findall(html):
-                if not any(b in e.lower() for b in BAD_EMAIL_TERMS):
-                    emails.add(e.lower())
-            for m in PHONE_RE.finditer(html):
-                ph = clean_phone(m.group(0))
-                if ph:
-                    phones.add(ph)
-            if emails and any(socials.values()):
-                break
-        except Exception:
-            continue
-
-    if verified_name:
-        biz["Business Name"] = verified_name
-    biz["Email"] = ", ".join(sorted(emails)[:2])
-    biz["Phone"] = ", ".join(sorted(phones)[:2])
-    biz["LinkedIn"] = socials["LinkedIn"]
-    biz["Facebook"] = socials["Facebook"]
-    biz["Instagram"] = socials["Instagram"]
-    return biz
-
-
-def enrich_batch(candidates, progress_callback=None):
-    enriched = []
-    total = len(candidates)
-    with ThreadPoolExecutor(max_workers=24) as pool:
-        futures = [pool.submit(enrich_single, c) for c in candidates]
-        for i, fut in enumerate(as_completed(futures), 1):
-            enriched.append(fut.result())
-            if progress_callback:
-                progress_callback(i, total)
-    return enriched
-
