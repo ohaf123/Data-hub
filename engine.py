@@ -1,4 +1,3 @@
-_CODE = """
 import json, random, re, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urljoin, urlparse
