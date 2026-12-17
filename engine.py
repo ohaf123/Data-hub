@@ -20,7 +20,8 @@ BAD_DOMAINS = {
     "wikipedia.org", "reddit.com", "healthgrades.com", "zocdoc.com", "vitals.com", "webmd.com",
     "npidb.org", "angi.com", "homeadvisor.com", "thumbtack.com", "houzz.com", "porch.com",
     "nextdoor.com", "manta.com", "superpages.com", "whitepages.com", "alignable.com",
-    "birdeye.com", "expertise.com", "clutch.co", "g2.com", "capterra.com", "trustpilot.com"
+    "birdeye.com", "expertise.com", "clutch.co", "g2.com", "capterra.com", "trustpilot.com",
+    "sharecare.com", "care.com", "caring.com", "seniorly.com", "aplaceformom.com"
 }
 
 AI_NICHE_MAP = {
@@ -65,16 +66,16 @@ def expand_locations(loc):
     p = [x.strip() for x in loc.split(",")]
     return (p[1].upper() if len(p) == 2 and len(p[1]) == 2 else ""), [loc.strip()]
 
-def fetch_osm(terms, city, limit=400):
+def fetch_osm(terms, city, limit=450):
     out = list()
     try:
-        g = requests.get(GEO_URL, params={"q": city, "format": "json", "limit": 1, "countrycodes": "us"}, headers=HEADERS, timeout=7).json()
+        g = requests.get(GEO_URL, params={"q": city, "format": "json", "limit": 1, "countrycodes": "us"}, headers=HEADERS, timeout=8).json()
         if not g:
             return out
         s, n, w, e = g[0]["boundingbox"]
         kw = "|".join(re.sub(r"[^a-zA-Z0-9]", "", t) for t in terms if len(t) >= 2)[:80]
         q = f'[out:json][timeout:18];(nwr["name"~"{kw}",i]({s},{w},{n},{e});nwr["shop"~"{kw}",i]({s},{w},{n},{e});nwr["craft"~"{kw}",i]({s},{w},{n},{e});nwr["office"~"{kw}",i]({s},{w},{n},{e});nwr["amenity"~"{kw}",i]({s},{w},{n},{e});nwr["healthcare"~"{kw}",i]({s},{w},{n},{e}););out center {limit};'
-        r = requests.post(MAP_URL, data={"data": q}, headers=HEADERS, timeout=18).json()
+        r = requests.post(MAP_URL, data={"data": q}, headers=HEADERS, timeout=20).json()
         for el in r.get("elements", list()):
             t = el.get("tags", dict())
             nm = t.get("name", "").strip()
@@ -88,7 +89,7 @@ def fetch_osm(terms, city, limit=400):
         pass
     return out
 
-def fetch_npi(ind, city, st_code, limit=50):
+def fetch_npi(ind, city, st_code, limit=40):
     out = list()
     if not any(k in ind.lower() for k in HEALTH_KW):
         return out
@@ -111,14 +112,15 @@ def fetch_web(terms, city):
     out = list()
     qs = list()
     for t in terms[:4]:
-        qs.append(f'"{t}" "{city}" contact')
+        qs.append(f'"{t}" "{city}" "contact"')
         qs.append(f'{t} in {city} official website')
+        qs.append(f'{t} {city} linkedin facebook')
     bks = ["auto", "html", "lite"]
     for i, q in enumerate(qs):
         try:
-            time.sleep(random.uniform(0.1, 0.25))
+            time.sleep(random.uniform(0.15, 0.35))
             with DDGS() as d:
-                for r in d.text(q, region="us-en", backend=bks[i % 3], max_results=45):
+                for r in d.text(q, region="us-en", backend=bks[i % 3], max_results=50):
                     h = r.get("href", "")
                     if is_valid_site(h):
                         tt = re.split(r"[|\-\–\—:]", r.get("title", ""))[0].strip()
@@ -130,9 +132,25 @@ def fetch_web(terms, city):
 def resolve_site(biz):
     if biz["Website"]:
         return biz
+    # 1. Fast domain guess check first (e.g., "BrightStar Care" -> brightstarcare.com)
+    slug = re.sub(r"[^a-z0-9]", "", biz["Business Name"].lower())
+    for suffix in ("llc", "inc", "corp", "pc", "pllc", "pa", "ltd"):
+        if slug.endswith(suffix) and len(slug) > len(suffix) + 3:
+            slug = slug[:-len(suffix)]
+    if 3 <= len(slug) <= 28:
+        guess = f"https://www.{slug}.com"
+        try:
+            r = requests.head(guess, headers=HEADERS, timeout=2.5, allow_redirects=True)
+            if r.status_code < 400 and is_valid_site(r.url):
+                biz["Website"] = f"{urlparse(r.url).scheme}://{urlparse(r.url).netloc}"
+                return biz
+        except Exception:
+            pass
+    # 2. Fallback web search lookup
     try:
+        time.sleep(random.uniform(0.1, 0.3))
         with DDGS() as d:
-            for r in d.text(f'"{biz["Business Name"]}" "{biz["Location"]}"', region="us-en", max_results=3):
+            for r in d.text(f'"{biz["Business Name"]}" {biz["Location"]}', region="us-en", max_results=3):
                 h = r.get("href", "")
                 if is_valid_site(h):
                     biz["Website"] = f"{urlparse(h).scheme}://{urlparse(h).netloc}"
@@ -145,15 +163,15 @@ def discover_businesses(ind, loc):
     st_code, cities = expand_locations(loc)
     terms = expand_keyword(ind)
     tasks = list()
-    with ThreadPoolExecutor(max_workers=24) as pool:
+    with ThreadPoolExecutor(max_workers=12) as pool:
         for c in cities:
-            tasks.extend([pool.submit(fetch_osm, terms, c, 400), pool.submit(fetch_npi, ind, c, st_code, 50), pool.submit(fetch_web, terms, c)])
+            tasks.extend([pool.submit(fetch_osm, terms, c, 450), pool.submit(fetch_npi, ind, c, st_code, 40), pool.submit(fetch_web, terms, c)])
         raw = [x for f in as_completed(tasks) for x in f.result()]
 
-    no_site = [x for x in raw if not x["Website"]][:80]
+    no_site = [x for x in raw if not x["Website"]][:60]
     with_site = [x for x in raw if x["Website"]]
     if no_site:
-        with ThreadPoolExecutor(max_workers=40) as pool:
+        with ThreadPoolExecutor(max_workers=20) as pool:
             no_site = list(pool.map(resolve_site, no_site))
 
     ded, seen_names = dict(), set()
