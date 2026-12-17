@@ -20,7 +20,37 @@ SKIP_DOMAINS = {
     "yelp.com", "yellowpages.com", "bbb.org", "mapquest.com", "facebook.com",
     "linkedin.com", "instagram.com", "twitter.com", "x.com", "youtube.com",
     "tiktok.com", "indeed.com", "glassdoor.com", "chamberofcommerce.com",
-    "dnb.com", "zoominfo.com", "crunchbase.com", "wikipedia.org", "reddit.com"
+    "dnb.com", "zoominfo.com", "crunchbase.com", "wikipedia.org", "reddit.com",
+    "healthgrades.com", "zocdoc.com", "vitals.com", "webmd.com", "npidb.org"
+}
+
+STATE_HUBS = {
+    "california": ("CA", ["Los Angeles, CA", "San Francisco, CA", "San Diego, CA", "San Jose, CA", "Sacramento, CA", "Irvine, CA"]),
+    "texas": ("TX", ["Houston, TX", "Dallas, TX", "Austin, TX", "San Antonio, TX", "Fort Worth, TX", "El Paso, TX"]),
+    "florida": ("FL", ["Miami, FL", "Orlando, FL", "Tampa, FL", "Jacksonville, FL", "Fort Lauderdale, FL"]),
+    "new york": ("NY", ["New York, NY", "Brooklyn, NY", "Buffalo, NY", "Rochester, NY", "Albany, NY"]),
+    "illinois": ("IL", ["Chicago, IL", "Aurora, IL", "Naperville, IL", "Rockford, IL"]),
+    "pennsylvania": ("PA", ["Philadelphia, PA", "Pittsburgh, PA", "Allentown, PA", "Harrisburg, PA"]),
+    "ohio": ("OH", ["Columbus, OH", "Cleveland, OH", "Cincinnati, OH", "Toledo, OH"]),
+    "georgia": ("GA", ["Atlanta, GA", "Savannah, GA", "Augusta, GA", "Alpharetta, GA"]),
+    "north carolina": ("NC", ["Charlotte, NC", "Raleigh, NC", "Greensboro, NC", "Durham, NC"]),
+    "michigan": ("MI", ["Detroit, MI", "Grand Rapids, MI", "Ann Arbor, MI", "Lansing, MI"]),
+    "new jersey": ("NJ", ["Newark, NJ", "Jersey City, NJ", "Edison, NJ", "Trenton, NJ"]),
+    "virginia": ("VA", ["Virginia Beach, VA", "Richmond, VA", "Arlington, VA", "Norfolk, VA"]),
+    "washington": ("WA", ["Seattle, WA", "Spokane, WA", "Tacoma, WA", "Bellevue, WA"]),
+    "arizona": ("AZ", ["Phoenix, AZ", "Tucson, AZ", "Mesa, AZ", "Scottsdale, AZ"]),
+    "massachusetts": ("MA", ["Boston, MA", "Worcester, MA", "Cambridge, MA", "Springfield, MA"]),
+    "tennessee": ("TN", ["Nashville, TN", "Memphis, TN", "Knoxville, TN", "Chattanooga, TN"]),
+    "indiana": ("IN", ["Indianapolis, IN", "Fort Wayne, IN", "Evansville, IN", "Carmel, IN"]),
+    "missouri": ("MO", ["Kansas City, MO", "St. Louis, MO", "Springfield, MO", "Columbia, MO"]),
+    "maryland": ("MD", ["Baltimore, MD", "Rockville, MD", "Frederick, MD", "Bethesda, MD"]),
+    "colorado": ("CO", ["Denver, CO", "Colorado Springs, CO", "Aurora, CO", "Boulder, CO"]),
+}
+
+HEALTH_KEYWORDS = {
+    "health", "medical", "clinic", "dental", "dentist", "hospital", "nursing",
+    "home care", "home health", "therapy", "chiropractic", "pharmacy", "doctor",
+    "physician", "pediatric", "urgent care", "rehab", "behavioral", "orthodontic"
 }
 
 def root_domain(url):
@@ -36,12 +66,23 @@ def is_valid_business_site(url):
         return False
     return not any(skip in dom for skip in SKIP_DOMAINS)
 
-def search_osm(industry, location, limit=150):
+def expand_locations(location):
+    clean = location.strip().lower()
+    if clean in STATE_HUBS:
+        return STATE_HUBS[clean]
+    state_code = ""
+    parts = [p.strip() for p in location.split(",")]
+    if len(parts) == 2 and len(parts[1]) == 2:
+        state_code = parts[1].upper()
+    return state_code, [location.strip()]
+
+# --- SOURCE 1: OpenStreetMap Overpass ---
+def search_osm(industry, city, limit=150):
     results = []
     try:
         geo = requests.get(
             "https://openstreetmap.org",
-            params={"q": location, "format": "json", "limit": 1},
+            params={"q": city, "format": "json", "limit": 1},
             headers=HEADERS,
             timeout=10,
         ).json()
@@ -49,9 +90,8 @@ def search_osm(industry, location, limit=150):
             return results
         bb = geo[0]["boundingbox"]
         south, north, west, east = bb[0], bb[1], bb[2], bb[3]
-        tag = industry.lower().strip().replace(" ", "_")
         query = f"""
-        [out:json][timeout:15];
+        [out:json][timeout:18];
         (
           node["name"]["website"]({south},{west},{north},{east});
           way["name"]["website"]({south},{west},{north},{east});
@@ -62,33 +102,73 @@ def search_osm(industry, location, limit=150):
             "https://overpass-api.de",
             data={"data": query},
             headers=HEADERS,
-            timeout=18,
+            timeout=20,
         ).json()
-        kw = industry.lower().strip()
+        words = [w for w in industry.lower().split() if len(w) > 2]
         for el in resp.get("elements", []):
             tags = el.get("tags", {})
             name = tags.get("name", "").strip()
             site = tags.get("website") or tags.get("contact:website") or ""
-            cat = " ".join(str(v) for v in tags.values()).lower()
-            if name and site and (kw in cat or any(w in cat for w in kw.split())):
+            blob = f"{name} {' '.join(str(v) for v in tags.values())}".lower()
+            if name and site and any(w in blob for w in words):
                 if not site.startswith("http"):
                     site = "https://" + site
                 results.append({
                     "Business Name": name,
                     "Website": site,
                     "Phone": tags.get("phone") or tags.get("contact:phone") or "",
-                    "Location": location,
+                    "Location": city,
                 })
     except Exception:
         pass
     return results
 
-def search_web(industry, location, max_results=120):
+# --- SOURCE 2: U.S. Federal NPI Registry (Healthcare) ---
+def search_npi(industry, city, state_code, limit=150):
+    results = []
+    if not any(k in industry.lower() for k in HEALTH_KEYWORDS):
+        return results
+    city_only = city.split(",")[0].strip()
+    params = {
+        "version": "2.1",
+        "enumeration_type": "NPI-2",
+        "taxonomy_description": industry,
+        "city": city_only,
+        "limit": min(limit, 200),
+    }
+    if state_code:
+        params["state"] = state_code
+    try:
+        resp = requests.get(
+            "https://hhs.gov",
+            params=params,
+            headers=HEADERS,
+            timeout=12,
+        ).json()
+        for item in resp.get("results", []):
+            basic = item.get("basic", {})
+            org_name = basic.get("organization_name", "").strip()
+            addrs = item.get("addresses", [])
+            phone = addrs[0].get("telephone_number", "") if addrs else ""
+            if org_name:
+                results.append({
+                    "Business Name": org_name.title(),
+                    "Website": "",
+                    "Phone": phone,
+                    "Location": city,
+                })
+    except Exception:
+        pass
+    return results
+
+# --- SOURCE 3: Multi-Query Web Discovery ---
+def search_web(industry, city, max_results=120):
     results = []
     queries = [
-        f'"{industry}" "{location}" contact',
-        f'{industry} companies in {location}',
-        f'best {industry} {location} official website',
+        f'"{industry}" "{city}" contact',
+        f'{industry} companies in {city}',
+        f'best {industry} {city} official website',
+        f'{industry} services {city} phone email',
     ]
     seen = set()
     try:
@@ -104,18 +184,23 @@ def search_web(industry, location, max_results=120):
                             "Business Name": title or dom,
                             "Website": f"{urlparse(href).scheme}://{urlparse(href).netloc}",
                             "Phone": "",
-                            "Location": location,
+                            "Location": city,
                         })
     except Exception:
         pass
     return results
 
+# --- WEBSITE & SOCIAL ENRICHMENT ---
 def enrich_business(biz):
     url = biz["Website"]
     emails, phones = set(), set()
     socials = {"LinkedIn": "", "Facebook": "", "Instagram": ""}
     if biz["Phone"]:
         phones.add(biz["Phone"])
+
+    if not url:
+        biz.update({"Email": "", "LinkedIn": "", "Facebook": "", "Instagram": ""})
+        return biz
 
     pages = [url, urljoin(url, "/contact"), urljoin(url, "/contact-us"), urljoin(url, "/about")]
     for page in pages:
@@ -134,11 +219,11 @@ def enrich_business(biz):
             for a in soup.find_all("a", href=True):
                 href = a["href"].strip()
                 low = href.lower()
-                if "https://linkedin.com" in low and not socials["LinkedIn"]:
+                if "linkedin.com" in low and not socials["LinkedIn"]:
                     socials["LinkedIn"] = href.split("?")[0]
-                elif "https://facebook.com" in low and "sharer" not in low and not socials["Facebook"]:
+                elif "facebook.com" in low and "sharer" not in low and not socials["Facebook"]:
                     socials["Facebook"] = href.split("?")[0]
-                elif "https://instagram.com" in low and not socials["Instagram"]:
+                elif "instagram.com" in low and not socials["Instagram"]:
                     socials["Instagram"] = href.split("?")[0]
             if emails and any(socials.values()):
                 break
@@ -149,61 +234,3 @@ def enrich_business(biz):
     biz["Phone"] = ", ".join(sorted(phones)[:2])
     biz["LinkedIn"] = socials["LinkedIn"]
     biz["Facebook"] = socials["Facebook"]
-    biz["Instagram"] = socials["Instagram"]
-    return biz
-
-# --- UI ---
-st.title("🔎 US Business & Social Intelligence Portal")
-st.caption("Live public business directory, contact, and social profile discovery")
-
-col1, col2, col3 = st.columns([2, 2, 1])
-with col1:
-    industry = st.text_input("Industry or Keyword", placeholder="e.g. Roofing, Dental Clinic, Marketing Agency")
-with col2:
-    location = st.text_input("US City or State", placeholder="e.g. Austin, TX or Florida")
-with col3:
-    st.write("")
-    st.write("")
-    run = st.button("Search Businesses", type="primary", use_container_width=True)
-
-if run:
-    if not industry or not location:
-        st.warning("Please enter both an industry and a US location.")
-    else:
-        with st.spinner("Searching public directories & web indexes..."):
-            osm_data = search_osm(industry, location)
-            web_data = search_web(industry, location)
-
-            merged = {}
-            for item in osm_data + web_data:
-                dom = root_domain(item["Website"])
-                if dom and dom not in merged:
-                    merged[dom] = item
-
-            candidates = list(merged.values())
-
-        if not candidates:
-            st.error("No businesses found. Try a broader city or industry keyword.")
-        else:
-            progress = st.progress(0, text=f"Scanning {len(candidates)} websites for emails & social profiles...")
-            enriched = []
-            with ThreadPoolExecutor(max_workers=12) as pool:
-                futures = [pool.submit(enrich_business, c) for c in candidates]
-                for i, fut in enumerate(as_completed(futures), 1):
-                    enriched.append(fut.result())
-                    progress.progress(i / len(candidates), text=f"Enriched {i}/{len(candidates)} businesses...")
-            progress.empty()
-
-            df = pd.DataFrame(enriched)[
-                ["Business Name", "Website", "Email", "Phone", "LinkedIn", "Facebook", "Instagram", "Location"]
-            ]
-            st.success(f"Found {len(df)} unique businesses in {location}")
-            st.dataframe(df, use_container_width=True, hide_index=True)
-
-            csv = df.to_csv(index=False).encode("utf-8")
-            st.download_button(
-                "⬇️ Download Results (CSV)",
-                data=csv,
-                file_name=f"{industry}_{location}_leads.csv".replace(" ", "_").lower(),
-                mime="text/csv",
-            )
