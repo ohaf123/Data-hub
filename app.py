@@ -30,7 +30,7 @@ try:
                 bar = st.progress(0, text=f"Found {len(cands)} businesses across {hubs} hub(s)...")
                 res = enrich_batch(cands, lambda d, t: bar.progress(d / t, text=f"Enriched {d}/{t}..."))
                 bar.empty()
-                df = pd.DataFrame(res)[["Business Name", "Website", "Email", "Phone", "LinkedIn", "Facebook", "Instagram", "Location"]]
+                df = pd.DataFrame(res)[["Business Name", "Website", "Email", "Phone", "LinkedIn", "Facebook", "Instagram", "Other Socials", "Location"]]
                 st.success(f"Extracted {len(df)} verified U.S. businesses!")
                 st.dataframe(df, use_container_width=True, hide_index=True)
                 st.download_button("⬇️ Download CSV", df.to_csv(index=False).encode(), f"{industry}_{location}.csv".replace(" ", "_").lower(), "text/csv")
