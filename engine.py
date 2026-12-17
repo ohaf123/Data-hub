@@ -223,3 +223,26 @@ def enrich_single(biz):
             if emails and any(socials.values()):
                 break
         except Exception:
+            continue
+
+    if verified_name:
+        biz["Business Name"] = verified_name
+    biz["Email"] = ", ".join(sorted(emails)[:2])
+    biz["Phone"] = ", ".join(sorted(phones)[:2])
+    biz["LinkedIn"] = socials["LinkedIn"]
+    biz["Facebook"] = socials["Facebook"]
+    biz["Instagram"] = socials["Instagram"]
+    return biz
+
+
+def enrich_batch(candidates, progress_callback=None):
+    enriched = []
+    total = len(candidates)
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        futures = [pool.submit(enrich_single, c) for c in candidates]
+        for i, fut in enumerate(as_completed(futures), 1):
+            enriched.append(fut.result())
+            if progress_callback:
+                progress_callback(i, total)
+    return enriched
+
