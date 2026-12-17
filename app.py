@@ -25,8 +25,8 @@ SKIP_DOMAINS = {
 }
 
 STATE_HUBS = {
-    "california": ("CA", ["Los Angeles, CA", "San Francisco, CA", "San Diego, CA", "San Jose, CA", "Sacramento, CA", "Irvine, CA"]),
-    "texas": ("TX", ["Houston, TX", "Dallas, TX", "Austin, TX", "San Antonio, TX", "Fort Worth, TX", "El Paso, TX"]),
+    "california": ("CA", ["Los Angeles, CA", "San Francisco, CA", "San Diego, CA", "San Jose, CA", "Sacramento, CA"]),
+    "texas": ("TX", ["Houston, TX", "Dallas, TX", "Austin, TX", "San Antonio, TX", "Fort Worth, TX"]),
     "florida": ("FL", ["Miami, FL", "Orlando, FL", "Tampa, FL", "Jacksonville, FL", "Fort Lauderdale, FL"]),
     "new york": ("NY", ["New York, NY", "Brooklyn, NY", "Buffalo, NY", "Rochester, NY", "Albany, NY"]),
     "illinois": ("IL", ["Chicago, IL", "Aurora, IL", "Naperville, IL", "Rockford, IL"]),
@@ -53,6 +53,7 @@ HEALTH_KEYWORDS = {
     "physician", "pediatric", "urgent care", "rehab", "behavioral", "orthodontic"
 }
 
+
 def root_domain(url):
     try:
         netloc = urlparse(url).netloc.lower()
@@ -60,11 +61,13 @@ def root_domain(url):
     except Exception:
         return ""
 
+
 def is_valid_business_site(url):
     dom = root_domain(url)
     if not dom or "." not in dom:
         return False
     return not any(skip in dom for skip in SKIP_DOMAINS)
+
 
 def expand_locations(location):
     clean = location.strip().lower()
@@ -76,7 +79,7 @@ def expand_locations(location):
         state_code = parts[1].upper()
     return state_code, [location.strip()]
 
-# --- SOURCE 1: OpenStreetMap Overpass ---
+
 def search_osm(industry, city, limit=150):
     results = []
     try:
@@ -123,7 +126,7 @@ def search_osm(industry, city, limit=150):
         pass
     return results
 
-# --- SOURCE 2: U.S. Federal NPI Registry (Healthcare) ---
+
 def search_npi(industry, city, state_code, limit=150):
     results = []
     if not any(k in industry.lower() for k in HEALTH_KEYWORDS):
@@ -161,7 +164,7 @@ def search_npi(industry, city, state_code, limit=150):
         pass
     return results
 
-# --- SOURCE 3: Multi-Query Web Discovery ---
+
 def search_web(industry, city, max_results=120):
     results = []
     queries = [
@@ -190,7 +193,7 @@ def search_web(industry, city, max_results=120):
         pass
     return results
 
-# --- WEBSITE & SOCIAL ENRICHMENT ---
+
 def enrich_business(biz):
     url = biz["Website"]
     emails, phones = set(), set()
@@ -234,3 +237,10 @@ def enrich_business(biz):
     biz["Phone"] = ", ".join(sorted(phones)[:2])
     biz["LinkedIn"] = socials["LinkedIn"]
     biz["Facebook"] = socials["Facebook"]
+    biz["Instagram"] = socials["Instagram"]
+    return biz
+
+
+st.title("🔎 US Business & Social Intelligence Portal")
+st.caption("Multi-source U.S. business discovery across OpenStreetMap, U.S. NPI Registry, and live web indexes")
+
