@@ -20,25 +20,27 @@ def verify_phone(raw):
     return f"({m.group(1)}) {m.group(2)}-{m.group(3)}"
 
 def verify_social(href, kind):
-    low = href.lower()
-    if any(x in low for x in ("/sharer", "/share", "/intent/", "/login", "/signup", "/policies", "/help", "/watch?", "/hashtag/")):
+    low = href.lower().strip()
+    if any(x in low for x in ("/sharer", "/share", "/intent/", "/login", "/signup", "/policies", "/help", "/watch?", "/hashtag/", "share.php")):
         return ""
     clean = href.split("?")[0].rstrip("/")
-    if kind == "li" and ("https://linkedin.com" in low or "https://linkedin.com" in low):
+    if clean.startswith("//"):
+        clean = "https:" + clean
+    if kind == "li" and "https://linkedin.com" in low and ("/company/" in low or "/in/" in low or "/school/" in low):
         return clean
-    if kind == "fb" and "https://facebook.com" in low and len(clean) > 25:
+    if kind == "fb" and "https://facebook.com" in low and len(clean.split("https://facebook.com")[-1]) > 1:
         return clean
-    if kind == "ig" and "https://instagram.com" in low and len(clean) > 26:
+    if kind == "ig" and "https://instagram.com" in low and len(clean.split("https://instagram.com")[-1]) > 1:
         return clean
-    if kind == "x" and ("https://twitter.com" in low or "https://x.com" in low) and len(clean) > 18:
+    if kind == "x" and ("https://twitter.com" in low or "https://x.com" in low) and len(clean.split(".com/")[-1]) > 1:
         return clean
-    if kind == "yt" and ("https://youtube.com@" in low or "https://youtube.com" in low or "https://youtube.com" in low):
+    if kind == "yt" and "https://youtube.com" in low and any(p in low for p in ("/@", "/c/", "/channel/", "/user/")):
         return clean
     return ""
 
 def scan_soup_socials(soup, sc, others):
     for script in soup.find_all("script", type="application/ld+json"):
-        for m in re.findall(r'https?://[^"\s]+', script.string or ""):
+        for m in re.findall(r'https?://[^"\s\\]+', script.string or ""):
             ml = m.lower()
             if "linkedin.com" in ml and not sc["LinkedIn"]:
                 sc["LinkedIn"] = verify_social(m, "li")
@@ -62,9 +64,13 @@ def enrich_single(biz):
     others = set()
     vname = ""
 
-    for idx, pg in enumerate([u, urljoin(u, "/contact"), urljoin(u, "/contact-us"), urljoin(u, "/about")]):
+    if not u:
+        biz.update({"Email": "", "LinkedIn": "", "Facebook": "", "Instagram": "", "Other Socials": "", "Verified": "Phone Only"})
+        return biz
+
+    for idx, pg in enumerate([u, urljoin(u, "/contact"), urljoin(u, "/contact-us"), urljoin(u, "/about"), urljoin(u, "/about-us")]):
         try:
-            r = requests.get(pg, headers=HEADERS, timeout=4.5, allow_redirects=True)
+            r = requests.get(pg, headers=HEADERS, timeout=5, allow_redirects=True)
             if r.status_code != 200 or "text/html" not in r.headers.get("Content-Type", ""):
                 continue
             ht = r.text
@@ -120,7 +126,8 @@ def enrich_single(biz):
     biz["Email"] = ", ".join(sorted(em)[:2])
     biz["Phone"] = ", ".join(sorted(ph)[:2])
     biz.update(sc)
-    biz["Verified"] = "Yes" if (biz["Email"] or biz["Phone"] or biz["LinkedIn"] or biz["Facebook"] or biz["Instagram"]) else "Site Only"
+    has_social = bool(sc["LinkedIn"] or sc["Facebook"] or sc["Instagram"] or sc["Other Socials"])
+    biz["Verified"] = "Full Verified" if (has_social and (biz["Email"] or biz["Phone"])) else ("Socials Found" if has_social else "Contact Only")
     return biz
 
 def enrich_batch(cands, cb=None):
