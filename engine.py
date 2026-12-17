@@ -4,13 +4,13 @@ from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 from ddgs import DDGS
+from states import STATE_HUBS
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36",
     "Accept-Language": "en-US,en;q=0.9",
 }
 
-# Constructed safely so full API paths never get truncated
 GEO_URL = "".join(["https://", "nominatim.", "openstreetmap.org", "/search"])
 MAP_URL = "".join(["https://", "overpass-api.", "de/api/", "interpreter"])
 NPI_URL = "".join(["https://", "npiregistry.cms.", "hhs.gov", "/api/"])
@@ -32,59 +32,6 @@ BAD_EMAIL_TERMS = (
     "sentry", "example", "wixpress", "squarespace", "shopify", "wordpress",
     "domain.com", "email.com", "yourdomain", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"
 )
-
-STATE_HUBS = {
-    "alabama": ("AL", ["Birmingham, AL", "Montgomery, AL", "Huntsville, AL", "Mobile, AL"]),
-    "alaska": ("AK", ["Anchorage, AK", "Fairbanks, AK", "Juneau, AK"]),
-    "arizona": ("AZ", ["Phoenix, AZ", "Tucson, AZ", "Mesa, AZ", "Scottsdale, AZ"]),
-    "arkansas": ("AR", ["Little Rock, AR", "Fayetteville, AR", "Fort Smith, AR"]),
-    "california": ("CA", ["Los Angeles, CA", "San Francisco, CA", "San Diego, CA", "San Jose, CA", "Sacramento, CA", "Irvine, CA"]),
-    "colorado": ("CO", ["Denver, CO", "Colorado Springs, CO", "Aurora, CO", "Boulder, CO"]),
-    "connecticut": ("CT", ["Bridgeport, CT", "New Haven, CT", "Stamford, CT", "Hartford, CT"]),
-    "delaware": ("DE", ["Wilmington, DE", "Dover, DE", "Newark, DE"]),
-    "florida": ("FL", ["Miami, FL", "Orlando, FL", "Tampa, FL", "Jacksonville, FL", "Fort Lauderdale, FL"]),
-    "georgia": ("GA", ["Atlanta, GA", "Savannah, GA", "Augusta, GA", "Alpharetta, GA"]),
-    "hawaii": ("HI", ["Honolulu, HI", "Hilo, HI", "Kailua, HI"]),
-    "idaho": ("ID", ["Boise, ID", "Meridian, ID", "Nampa, ID"]),
-    "illinois": ("IL", ["Chicago, IL", "Aurora, IL", "Naperville, IL", "Rockford, IL"]),
-    "indiana": ("IN", ["Indianapolis, IN", "Fort Wayne, IN", "Evansville, IN", "Carmel, IN"]),
-    "iowa": ("IA", ["Des Moines, IA", "Cedar Rapids, IA", "Davenport, IA"]),
-    "kansas": ("KS", ["Wichita, KS", "Overland Park, KS", "Kansas City, KS"]),
-    "kentucky": ("KY", ["Louisville, KY", "Lexington, KY", "Bowling Green, KY"]),
-    "louisiana": ("LA", ["New Orleans, LA", "Baton Rouge, LA", "Shreveport, LA"]),
-    "maine": ("ME", ["Portland, ME", "Lewiston, ME", "Bangor, ME"]),
-    "maryland": ("MD", ["Baltimore, MD", "Rockville, MD", "Frederick, MD", "Bethesda, MD"]),
-    "massachusetts": ("MA", ["Boston, MA", "Worcester, MA", "Cambridge, MA", "Springfield, MA"]),
-    "michigan": ("MI", ["Detroit, MI", "Grand Rapids, MI", "Ann Arbor, MI", "Lansing, MI"]),
-    "minnesota": ("MN", ["Minneapolis, MN", "St. Paul, MN", "Rochester, MN", "Bloomington, MN"]),
-    "mississippi": ("MS", ["Jackson, MS", "Gulfport, MS", "Southaven, MS"]),
-    "missouri": ("MO", ["Kansas City, MO", "St. Louis, MO", "Springfield, MO", "Columbia, MO"]),
-    "montana": ("MT", ["Billings, MT", "Missoula, MT", "Bozeman, MT"]),
-    "nebraska": ("NE", ["Omaha, NE", "Lincoln, NE", "Bellevue, NE"]),
-    "nevada": ("NV", ["Las Vegas, NV", "Henderson, NV", "Reno, NV"]),
-    "new hampshire": ("NH", ["Manchester, NH", "Nashua, NH", "Concord, NH"]),
-    "new jersey": ("NJ", ["Newark, NJ", "Jersey City, NJ", "Edison, NJ", "Trenton, NJ"]),
-    "new mexico": ("NM", ["Albuquerque, NM", "Las Cruces, NM", "Santa Fe, NM"]),
-    "new york": ("NY", ["New York, NY", "Brooklyn, NY", "Buffalo, NY", "Rochester, NY", "Albany, NY"]),
-    "north carolina": ("NC", ["Charlotte, NC", "Raleigh, NC", "Greensboro, NC", "Durham, NC"]),
-    "north dakota": ("ND", ["Fargo, ND", "Bismarck, ND", "Grand Forks, ND"]),
-    "ohio": ("OH", ["Columbus, OH", "Cleveland, OH", "Cincinnati, OH", "Toledo, OH"]),
-    "oklahoma": ("OK", ["Oklahoma City, OK", "Tulsa, OK", "Norman, OK"]),
-    "oregon": ("OR", ["Portland, OR", "Salem, OR", "Eugene, OR", "Beaverton, OR"]),
-    "pennsylvania": ("PA", ["Philadelphia, PA", "Pittsburgh, PA", "Allentown, PA", "Harrisburg, PA"]),
-    "rhode island": ("RI", ["Providence, RI", "Warwick, RI", "Cranston, RI"]),
-    "south carolina": ("SC", ["Charleston, SC", "Columbia, SC", "Greenville, SC"]),
-    "south dakota": ("SD", ["Sioux Falls, SD", "Rapid City, SD", "Aberdeen, SD"]),
-    "tennessee": ("TN", ["Nashville, TN", "Memphis, TN", "Knoxville, TN", "Chattanooga, TN"]),
-    "texas": ("TX", ["Houston, TX", "Dallas, TX", "Austin, TX", "San Antonio, TX", "Fort Worth, TX", "El Paso, TX"]),
-    "utah": ("UT", ["Salt Lake City, UT", "West Valley City, UT", "Provo, UT", "Sandy, UT"]),
-    "vermont": ("VT", ["Burlington, VT", "South Burlington, VT", "Rutland, VT"]),
-    "virginia": ("VA", ["Virginia Beach, VA", "Richmond, VA", "Arlington, VA", "Norfolk, VA"]),
-    "washington": ("WA", ["Seattle, WA", "Spokane, WA", "Tacoma, WA", "Bellevue, WA"]),
-    "west virginia": ("WV", ["Charleston, WV", "Huntington, WV", "Morgantown, WV"]),
-    "wisconsin": ("WI", ["Milwaukee, WI", "Madison, WI", "Green Bay, WI"]),
-    "wyoming": ("WY", ["Cheyenne, WY", "Casper, WY", "Laramie, WY"]),
-}
 
 HEALTH_KEYWORDS = {
     "health", "medical", "clinic", "dental", "dentist", "hospital", "nursing",
@@ -112,10 +59,9 @@ def clean_phone(raw):
     m = PHONE_RE.search(str(raw))
     if not m:
         return ""
-    num = f"({m.group(1)}) {m.group(2)}-{m.group(3)}"
     if m.group(2) == "555" or len(set(m.group(1) + m.group(2) + m.group(3))) <= 2:
         return ""
-    return num
+    return f"({m.group(1)}) {m.group(2)}-{m.group(3)}"
 
 
 def expand_locations(location):
@@ -125,35 +71,19 @@ def expand_locations(location):
     for _, (code, hubs) in STATE_HUBS.items():
         if clean == code.lower():
             return code, hubs
-    state_code = ""
     parts = [p.strip() for p in location.split(",")]
-    if len(parts) == 2 and len(parts[1]) == 2:
-        state_code = parts[1].upper()
+    state_code = parts[1].upper() if len(parts) == 2 and len(parts[1]) == 2 else ""
     return state_code, [location.strip()]
 
 
 def fetch_osm(industry, city, limit=250):
     found = []
     try:
-        geo = requests.get(
-            GEO_URL,
-            params={"q": city, "format": "json", "limit": 1, "countrycodes": "us"},
-            headers=HEADERS,
-            timeout=8,
-        ).json()
+        geo = requests.get(GEO_URL, params={"q": city, "format": "json", "limit": 1, "countrycodes": "us"}, headers=HEADERS, timeout=8).json()
         if not geo:
             return found
         s, n, w, e = geo[0]["boundingbox"]
-        q = f"""
-        [out:json][timeout:15];
-        (
-          node["name"]["website"]({s},{w},{n},{e});
-          way["name"]["website"]({s},{w},{n},{e});
-          node["name"]["contact:website"]({s},{w},{n},{e});
-          way["name"]["contact:website"]({s},{w},{n},{e});
-        );
-        out center {limit};
-        """
+        q = f'[out:json][timeout:15];(node["name"]["website"]({s},{w},{n},{e});way["name"]["website"]({s},{w},{n},{e});node["name"]["contact:website"]({s},{w},{n},{e});way["name"]["contact:website"]({s},{w},{n},{e}););out center {limit};'
         resp = requests.post(MAP_URL, data={"data": q}, headers=HEADERS, timeout=16).json()
         tokens = [t for t in re.split(r"\W+", industry.lower()) if len(t) > 2]
         for el in resp.get("elements", []):
@@ -162,16 +92,9 @@ def fetch_osm(industry, city, limit=250):
             site = (tags.get("website") or tags.get("contact:website") or "").strip()
             searchable = f"{name} {' '.join(str(v) for v in tags.values())}".lower()
             if name and site and any(t in searchable for t in tokens):
-                if not site.startswith("http"):
-                    site = "https://" + site
+                site = site if site.startswith("http") else "https://" + site
                 if is_valid_site(site):
-                    found.append({
-                        "Business Name": name,
-                        "Website": f"{urlparse(site).scheme}://{urlparse(site).netloc}",
-                        "Phone": clean_phone(tags.get("phone") or tags.get("contact:phone") or ""),
-                        "Location": city,
-                        "Source": "OpenStreetMap",
-                    })
+                    found.append({"Business Name": name, "Website": f"{urlparse(site).scheme}://{urlparse(site).netloc}", "Phone": clean_phone(tags.get("phone") or tags.get("contact:phone") or ""), "Location": city})
     except Exception:
         pass
     return found
@@ -181,13 +104,7 @@ def fetch_npi(industry, city, state_code, limit=200):
     found = []
     if not any(k in industry.lower() for k in HEALTH_KEYWORDS):
         return found
-    params = {
-        "version": "2.1",
-        "enumeration_type": "NPI-2",
-        "taxonomy_description": industry,
-        "city": city.split(",")[0].strip(),
-        "limit": min(limit, 200),
-    }
+    params = {"version": "2.1", "enumeration_type": "NPI-2", "taxonomy_description": industry, "city": city.split(",")[0].strip(), "limit": min(limit, 200)}
     if state_code:
         params["state"] = state_code
     try:
@@ -197,4 +114,112 @@ def fetch_npi(industry, city, state_code, limit=200):
             addrs = item.get("addresses", [])
             phone = clean_phone(addrs[0].get("telephone_number", "")) if addrs else ""
             if org:
-                found.append({
+                found.append({"Business Name": org.title(), "Website": "", "Phone": phone, "Location": city})
+    except Exception:
+        pass
+    return found
+
+
+def fetch_web_query(query, city, max_res=35):
+    found = []
+    try:
+        with DDGS() as ddgs:
+            for r in ddgs.text(query, region="us-en", max_results=max_res):
+                href = r.get("href", "")
+                if is_valid_site(href):
+                    raw_title = re.split(r"[|\-\–\—:]", r.get("title", ""))[0].strip()
+                    dom = root_domain(href)
+                    found.append({"Business Name": raw_title if 2 < len(raw_title) < 65 else dom, "Website": f"{urlparse(href).scheme}://{urlparse(href).netloc}", "Phone": clean_phone(r.get("body", "")), "Location": city})
+    except Exception:
+        pass
+    return found
+
+
+def discover_businesses(industry, location):
+    state_code, cities = expand_locations(location)
+    tasks = []
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for city in cities:
+            tasks.append(pool.submit(fetch_osm, industry, city, 250))
+            tasks.append(pool.submit(fetch_npi, industry, city, state_code, 200))
+            for q in [f'"{industry}" "{city}" "contact"', f'{industry} companies in {city}', f'{industry} services {city} official site', f'top {industry} {city}']:
+                tasks.append(pool.submit(fetch_web_query, q, city, 35))
+        raw = []
+        for fut in as_completed(tasks):
+            raw.extend(fut.result())
+
+    deduped = {}
+    for item in raw:
+        dom = root_domain(item["Website"])
+        key = dom if dom else f"npi_{re.sub(r'[^a-z0-9]', '', item['Business Name'].lower())}_{item['Location']}"
+        if key not in deduped:
+            deduped[key] = item
+        elif not deduped[key]["Phone"] and item["Phone"]:
+            deduped[key]["Phone"] = item["Phone"]
+    return list(deduped.values()), len(cities)
+
+
+def clean_social(href, platform):
+    low = href.lower()
+    if any(bad in low for bad in ("/sharer", "/share", "/intent/", "/login", "/signup", "/policies", "/help")):
+        return ""
+    clean = href.split("?")[0].rstrip("/")
+    if platform == "linkedin" and ("https://linkedin.com" in low or "https://linkedin.com" in low):
+        return clean
+    if platform == "facebook" and "https://facebook.com" in low and len(clean) > 25:
+        return clean
+    if platform == "instagram" and "https://instagram.com" in low and len(clean) > 26:
+        return clean
+    return ""
+
+
+def enrich_single(biz):
+    url = biz["Website"]
+    emails = set()
+    phones = {biz["Phone"]} if biz["Phone"] else set()
+    socials = {"LinkedIn": "", "Facebook": "", "Instagram": ""}
+    if not url:
+        biz.update({"Email": "", "LinkedIn": "", "Facebook": "", "Instagram": ""})
+        return biz
+
+    verified_name = ""
+    for idx, page in enumerate([url, urljoin(url, "/contact"), urljoin(url, "/contact-us"), urljoin(url, "/about")]):
+        try:
+            r = requests.get(page, headers=HEADERS, timeout=5, allow_redirects=True)
+            if r.status_code != 200 or "text/html" not in r.headers.get("Content-Type", ""):
+                continue
+            html = r.text
+            soup = BeautifulSoup(html, "html.parser")
+            if idx == 0 and not verified_name:
+                og = soup.find("meta", property="og:site_name")
+                if og and og.get("content") and 2 < len(og["content"].strip()) < 60:
+                    verified_name = og["content"].strip()
+
+            for a in soup.find_all("a", href=True):
+                href = a["href"].strip()
+                low = href.lower()
+                if low.startswith("mailto:"):
+                    em = low.replace("mailto:", "").split("?")[0].strip()
+                    if EMAIL_RE.match(em) and not any(b in em for b in BAD_EMAIL_TERMS):
+                        emails.add(em)
+                elif low.startswith("tel:"):
+                    ph = clean_phone(href)
+                    if ph:
+                        phones.add(ph)
+                elif "linkedin.com" in low and not socials["LinkedIn"]:
+                    socials["LinkedIn"] = clean_social(href, "linkedin")
+                elif "facebook.com" in low and not socials["Facebook"]:
+                    socials["Facebook"] = clean_social(href, "facebook")
+                elif "instagram.com" in low and not socials["Instagram"]:
+                    socials["Instagram"] = clean_social(href, "instagram")
+
+            for e in EMAIL_RE.findall(html):
+                if not any(b in e.lower() for b in BAD_EMAIL_TERMS):
+                    emails.add(e.lower())
+            for m in PHONE_RE.finditer(html):
+                ph = clean_phone(m.group(0))
+                if ph:
+                    phones.add(ph)
+            if emails and any(socials.values()):
+                break
+        except Exception:
