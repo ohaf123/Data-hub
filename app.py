@@ -13,6 +13,10 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
 }
 
+NOMINATIM_API = "https://nominatim." + "openstreetmap.org/search"
+OVERPASS_API = "https://overpass-api." + "de/api/interpreter"
+NPI_API = "https://npiregistry.cms." + "hhs.gov/api/"
+
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 PHONE_RE = re.compile(r"\(?\b[2-9][0-9]{2}\)?[-.\s]?[2-9][0-9]{2}[-.\s]?[0-9]{4}\b")
 
@@ -84,7 +88,7 @@ def search_osm(industry, city, limit=150):
     results = []
     try:
         geo = requests.get(
-            "https://openstreetmap.org",
+            NOMINATIM_API,
             params={"q": city, "format": "json", "limit": 1},
             headers=HEADERS,
             timeout=10,
@@ -102,7 +106,7 @@ def search_osm(industry, city, limit=150):
         out center {limit};
         """
         resp = requests.post(
-            "https://overpass-api.de",
+            OVERPASS_API,
             data={"data": query},
             headers=HEADERS,
             timeout=20,
@@ -143,7 +147,7 @@ def search_npi(industry, city, state_code, limit=150):
         params["state"] = state_code
     try:
         resp = requests.get(
-            "https://hhs.gov",
+            NPI_API,
             params=params,
             headers=HEADERS,
             timeout=12,
@@ -242,5 +246,3 @@ def enrich_business(biz):
 
 
 st.title("🔎 US Business & Social Intelligence Portal")
-st.caption("Multi-source U.S. business discovery across OpenStreetMap, U.S. NPI Registry, and live web indexes")
-
