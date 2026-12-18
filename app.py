@@ -19,7 +19,7 @@ try:
 
     st.divider()
 
-    c1, c2, c3, c4 = st.columns([2.2, 2.0, 1.3, 1.2])
+    c1, c2, c3, c4 = st.columns([2, 2, 1.3, 1])
     with c1:
         industry = st.text_input("Industry or Keyword", placeholder="e.g. Plumbing, Home Care, IT, Restaurant, Dental, HVAC")
     with c2:
