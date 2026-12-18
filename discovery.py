@@ -190,3 +190,31 @@ def run_full_discovery(industry, location, deep_places=True):
         futs = [pool.submit(fetch_common_crawl, categories, location, 600)]
         futs.append(pool.submit(fetch_npi_supplement, industry, state_code, cities))
         for c in cities[:14]:
+            futs.append(pool.submit(fetch_city_bbox_osm, categories, c))
+        for idx, (q, city_label) in enumerate(q_pairs):
+            futs.append(pool.submit(hit_serper_or_web, q, city_label, idx, deep_places))
+        for f in as_completed(futs):
+            raw.extend(f.result())
+
+    dir_candidates = [r["Website"] for r in raw if any(k in r["Website"].lower() for k in ("chamber", "directory", "association", "members"))][:8]
+    if dir_candidates:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for res in pool.map(lambda u: spider_directory_page(u, location), dir_candidates):
+                raw.extend(res)
+
+    ded, seen_names = dict(), set()
+    for it in raw:
+        d = root_domain(it["Website"])
+        nk = re.sub(r"[^a-z0-9]", "", it["Business Name"].lower())
+        key = d if d else f"npi_{nk}_{it['Location']}"
+        if not key or key in ded or (nk and nk in seen_names):
+            if d in ded and not ded[d]["Phone"] and it["Phone"]:
+                ded[d]["Phone"] = it["Phone"]
+            continue
+        ded[key] = it
+        if nk:
+            seen_names.add(nk)
+
+    ordered = sorted(ded.values(), key=lambda x: (0 if x["Website"] else 1))
+    return ordered, state_code, len(q_pairs), list()
+
