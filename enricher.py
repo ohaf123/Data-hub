@@ -1,123 +1,147 @@
-import json
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import urlparse
+from urllib.parse import urljoin
 import requests
-import streamlit as st
-from enricher import verify_phone, enrich_batch
+from bs4 import BeautifulSoup
 
-SERPER_API_KEY = st.secrets.get("SERPER_API_KEY", "")
-GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
-
-BAD_DOMAINS = {
-    "yelp.com", "yellowpages.com", "bbb.org", "mapquest.com", "facebook.com", "linkedin.com",
-    "instagram.com", "twitter.com", "x.com", "youtube.com", "tiktok.com", "indeed.com",
-    "glassdoor.com", "chamberofcommerce.com", "dnb.com", "zoominfo.com", "crunchbase.com",
-    "wikipedia.org", "reddit.com", "healthgrades.com", "zocdoc.com", "vitals.com", "webmd.com",
-    "angi.com", "homeadvisor.com", "thumbtack.com", "houzz.com", "nextdoor.com", "manta.com"
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+    "Accept-Language": "en-US,en;q=0.9",
 }
 
-def root_domain(u):
-    try:
-        n = urlparse(u).netloc.lower().strip()
-        return n[4:] if n.startswith("www.") else n
-    except Exception:
+EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b")
+PHONE_RE = re.compile(r"(?:\+?1[-.\s]?)?\(?([2-9][0-9]{2})\)?[-.\s]?([2-9][0-9]{2})[-.\s]?([0-9]{4})\b")
+BAD_EMAIL = (
+    "sentry", "example", "wixpress", "squarespace", "shopify", "wordpress", "wpengine",
+    "godaddy", "bluehost", "hostgator", "john@doe", "jane@doe", "test@", "noreply",
+    "no-reply", "domain.com", "email.com", "yourdomain", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"
+)
+BAD_NAMES = {"my website", "home", "welcome", "index", "contact", "contact us", "about", "about us"}
+
+def verify_phone(raw):
+    m = PHONE_RE.search(str(raw))
+    if not m or m.group(2) == "555" or len(set(m.group(1) + m.group(2) + m.group(3))) <= 2:
         return ""
+    return f"({m.group(1)}) {m.group(2)}-{m.group(3)}"
 
-def is_valid_site(u):
-    d = root_domain(u)
-    return bool(d and "." in d and not d.endswith((".gov", ".edu")) and not any(b == d or d.endswith("." + b) for b in BAD_DOMAINS))
+def verify_social(href, kind):
+    low = href.lower().strip()
+    if any(x in low for x in ("/sharer", "/share", "/intent/", "/login", "/signup", "/policies", "/help", "/watch?", "/hashtag/", "share.php", "/plugins/")):
+        return ""
+    clean = href.split("?")[0].rstrip("/")
+    if clean.startswith("//"):
+        clean = "https:" + clean
+    if kind == "li" and ("linkedin." + "com") in low and ("/company/" in low or "/in/" in low or "/school/" in low):
+        return clean
+    if kind == "fb" and ("facebook." + "com") in low and len(clean.split("facebook." + "com")[-1]) > 1:
+        return clean
+    if kind == "ig" and ("instagram." + "com") in low and len(clean.split("instagram." + "com")[-1]) > 1:
+        return clean
+    if kind == "x" and (("twitter." + "com") in low or ("x." + "com/") in low) and len(clean.split(".com/")[-1]) > 1:
+        return clean
+    if kind == "yt" and ("youtube." + "com") in low and any(p in low for p in ("/@", "/c/", "/channel/", "/user/")):
+        return clean
+    return ""
 
-def ai_generate_queries(industry, location, count=20):
-    if GEMINI_API_KEY:
+def scan_soup_socials(soup, sc, others):
+    for script in soup.find_all("script", type="application/ld+json"):
+        for m in re.findall(r'https?://[^"\s\\]+', script.string or ""):
+            ml = m.lower()
+            if ("linkedin." + "com") in ml and not sc["LinkedIn"]:
+                sc["LinkedIn"] = verify_social(m, "li")
+            elif ("facebook." + "com") in ml and not sc["Facebook"]:
+                sc["Facebook"] = verify_social(m, "fb")
+            elif ("instagram." + "com") in ml and not sc["Instagram"]:
+                sc["Instagram"] = verify_social(m, "ig")
+            elif ("x." + "com/") in ml or ("twitter." + "com") in ml:
+                xs = verify_social(m, "x")
+                if xs:
+                    others.add(xs)
+            elif ("youtube." + "com") in ml:
+                ys = verify_social(m, "yt")
+                if ys:
+                    others.add(ys)
+
+def enrich_single(biz):
+    u = biz["Website"]
+    em, ph = set(), ({biz["Phone"]} if biz["Phone"] else set())
+    sc = {"LinkedIn": "", "Facebook": "", "Instagram": "", "Other Socials": ""}
+    others = set()
+    vname = ""
+
+    if not u:
+        biz.update({"Email": "", "LinkedIn": "", "Facebook": "", "Instagram": "", "Other Socials": "", "Verified": "Phone Only"})
+        return biz
+
+    for idx, pg in enumerate([u, urljoin(u, "/contact"), urljoin(u, "/contact-us"), urljoin(u, "/about"), urljoin(u, "/about-us")]):
         try:
-            url = f"https://googleapis.com{GEMINI_API_KEY}"
-            prompt = (
-                f"Generate {count} distinct Google search queries to find official websites of {industry} businesses across different major cities and sub-niches in {location}, USA. "
-                f"Return ONLY a JSON array of strings, no markdown."
-            )
-            r = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=10).json()
-            text = r["candidates"][0]["content"]["parts"][0]["text"].strip()
-            text = re.sub(r"^```json|```$", "", text, flags=re.MULTILINE).strip()
-            queries = json.loads(text)
-            if isinstance(queries, list) and queries:
-                return queries[:count]
+            r = requests.get(pg, headers=HEADERS, timeout=5, allow_redirects=True)
+            if r.status_code != 200 or "text/html" not in r.headers.get("Content-Type", ""):
+                continue
+            ht = r.text
+            sp = BeautifulSoup(ht, "html.parser")
+            if idx == 0 and not vname:
+                og = sp.find("meta", property="og:site_name")
+                cand_name = og["content"].strip() if (og and og.get("content")) else ""
+                if 2 < len(cand_name) < 60 and cand_name.lower() not in BAD_NAMES:
+                    vname = cand_name
+
+            scan_soup_socials(sp, sc, others)
+
+            for a in sp.find_all("a", href=True):
+                hr = a["href"].strip()
+                lw = hr.lower()
+                if lw.startswith("mailto:"):
+                    e = lw.replace("mailto:", "").split("?")[0].strip()
+                    if EMAIL_RE.match(e) and not any(b in e for b in BAD_EMAIL):
+                        em.add(e)
+                elif lw.startswith("tel:"):
+                    p = verify_phone(hr)
+                    if p:
+                        ph.add(p)
+                elif ("linkedin." + "com") in lw and not sc["LinkedIn"]:
+                    sc["LinkedIn"] = verify_social(hr, "li")
+                elif ("facebook." + "com") in lw and not sc["Facebook"]:
+                    sc["Facebook"] = verify_social(hr, "fb")
+                elif ("instagram." + "com") in lw and not sc["Instagram"]:
+                    sc["Instagram"] = verify_social(hr, "ig")
+                elif ("x." + "com/") in lw or ("twitter." + "com") in lw:
+                    xs = verify_social(hr, "x")
+                    if xs:
+                        others.add(xs)
+                elif ("youtube." + "com") in lw:
+                    ys = verify_social(hr, "yt")
+                    if ys:
+                        others.add(ys)
+
+            for e in EMAIL_RE.findall(ht):
+                if not any(b in e.lower() for b in BAD_EMAIL):
+                    em.add(e.lower())
+            for m in PHONE_RE.finditer(ht):
+                p = verify_phone(m.group(0))
+                if p:
+                    ph.add(p)
+            if em and sc["LinkedIn"] and sc["Facebook"] and sc["Instagram"]:
+                break
         except Exception:
-            pass
-    return [
-        f'"{industry}" "{location}" contact',
-        f"{industry} companies in {location}",
-        f"best {industry} {location} official website",
-        f"{industry} services {location} phone email",
-    ]
-
-def search_serper_web(query):
-    out = list()
-    if not SERPER_API_KEY:
-        return out
-    try:
-        r = requests.post(
-            "https://serper.dev",
-            headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
-            json={"q": query, "gl": "us", "hl": "en", "num": 100},
-            timeout=10,
-        ).json()
-        for item in r.get("organic", list()):
-            link = item.get("link", "")
-            if is_valid_site(link):
-                title = re.split(r"[|\-\–\—:]", item.get("title", ""))[0].strip()
-                out.append({
-                    "Business Name": title if 2 < len(title) < 65 else root_domain(link),
-                    "Website": f"{urlparse(link).scheme}://{urlparse(link).netloc}",
-                    "Phone": verify_phone(item.get("snippet", "")),
-                    "Location": query,
-                })
-    except Exception:
-        pass
-    return out
-
-def search_serper_maps(query):
-    out = list()
-    if not SERPER_API_KEY:
-        return out
-    try:
-        r = requests.post(
-            "https://serper.dev",
-            headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
-            json={"q": query, "gl": "us", "hl": "en"},
-            timeout=10,
-        ).json()
-        for item in r.get("places", list()):
-            site = item.get("website", "")
-            if site and is_valid_site(site):
-                out.append({
-                    "Business Name": item.get("title", "").strip(),
-                    "Website": f"{urlparse(site).scheme}://{urlparse(site).netloc}",
-                    "Phone": verify_phone(item.get("phoneNumber", "")),
-                    "Location": item.get("address", ""),
-                })
-    except Exception:
-        pass
-    return out
-
-def discover_businesses(industry, location):
-    queries = ai_generate_queries(industry, location, count=15)
-    raw = list()
-    with ThreadPoolExecutor(max_workers=20) as pool:
-        futs = list()
-        for q in queries:
-            futs.append(pool.submit(search_serper_web, q))
-            futs.append(pool.submit(search_serper_maps, q))
-        for f in as_completed(futs):
-            raw.extend(f.result())
-
-    ded, seen_names = dict(), set()
-    for it in raw:
-        d = root_domain(it["Website"])
-        nkey = re.sub(r"[^a-z0-9]", "", it["Business Name"].lower())
-        if not d or d in ded or (nkey and nkey in seen_names):
             continue
-        ded[d] = it
-        if nkey:
-            seen_names.add(nkey)
-    return list(ded.values()), len(queries)
+
+    if vname:
+        biz["Business Name"] = vname
+    sc["Other Socials"] = ", ".join(sorted(others)[:2])
+    biz["Email"] = ", ".join(sorted(em)[:2])
+    biz["Phone"] = ", ".join(sorted(ph)[:2])
+    biz.update(sc)
+    has_social = bool(sc["LinkedIn"] or sc["Facebook"] or sc["Instagram"] or sc["Other Socials"])
+    biz["Verified"] = "Full Verified" if (has_social and (biz["Email"] or biz["Phone"])) else ("Socials Found" if has_social else "Contact Only")
+    return biz
+
+def enrich_batch(cands, cb=None):
+    out, tot = list(), len(cands)
+    with ThreadPoolExecutor(max_workers=180) as pool:
+        futs = [pool.submit(enrich_single, c) for c in cands]
+        for i, f in enumerate(as_completed(futs), 1):
+            out.append(f.result())
+            if cb:
+                cb(i, tot)
+    return out
