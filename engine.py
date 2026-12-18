@@ -10,19 +10,20 @@ from ddgs import DDGS
 from states import STATE_HUBS
 from enricher import verify_phone, enrich_batch
 
-SERPER_API_KEY = st.secrets.get("SERPER_API_KEY", "")
-GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
+SERPER_API_KEY = st.secrets.get("SERPER_API_KEY", "").strip()
+GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "").strip()
 
-GEMINI_URL = "https://googleapis.com"
-SERPER_SEARCH_URL = "https://serper.dev"
-SERPER_PLACES_URL = "https://serper.dev"
+GEMINI_URL = "https://generativelanguage." + "googleapis.com" + "/v1beta/models/gemini-2.5-flash:generateContent"
+SERPER_SEARCH_URL = "https://google." + "serper.dev" + "/search"
+SERPER_PLACES_URL = "https://google." + "serper.dev" + "/places"
 
 BAD_DOMAINS = {
     "yelp.com", "yellowpages.com", "bbb.org", "mapquest.com", "facebook.com", "linkedin.com",
     "instagram.com", "twitter.com", "x.com", "youtube.com", "tiktok.com", "indeed.com",
     "glassdoor.com", "chamberofcommerce.com", "dnb.com", "zoominfo.com", "crunchbase.com",
     "wikipedia.org", "reddit.com", "healthgrades.com", "zocdoc.com", "vitals.com", "webmd.com",
-    "angi.com", "homeadvisor.com", "thumbtack.com", "houzz.com", "nextdoor.com", "manta.com"
+    "angi.com", "homeadvisor.com", "thumbtack.com", "houzz.com", "nextdoor.com", "manta.com",
+    "care.com", "caring.com", "seniorly.com", "aplaceformom.com", "sharecare.com"
 }
 
 def root_domain(u):
@@ -46,7 +47,7 @@ def ai_generate_queries(industry, location, count=20):
             r = requests.post(
                 f"{GEMINI_URL}?key={GEMINI_API_KEY}",
                 json={"contents": [{"parts": [{"text": prompt}]}]},
-                timeout=10,
+                timeout=12,
             ).json()
             text = r["candidates"][0]["content"]["parts"][0]["text"].strip()
             text = re.sub(r"^```json|```$", "", text, flags=re.MULTILINE).strip()
@@ -59,13 +60,13 @@ def ai_generate_queries(industry, location, count=20):
     loc_low = location.strip().lower()
     cities = [location.strip()]
     if loc_low in STATE_HUBS:
-        cities = STATE_HUBS[loc_low][1][:10]
+        cities = STATE_HUBS[loc_low][1][:12]
     else:
         for _, (code, hubs) in STATE_HUBS.items():
             if loc_low == code.lower():
-                cities = hubs[:10]
+                cities = hubs[:12]
                 break
-    return [f'{industry} in {c} official website' for c in cities] + [f'"{industry}" "{c}" contact' for c in cities[:6]]
+    return [f'{industry} in {c} official website' for c in cities] + [f'"{industry}" "{c}" contact' for c in cities[:8]]
 
 def search_serper_web(query):
     out = list()
@@ -76,7 +77,7 @@ def search_serper_web(query):
             SERPER_SEARCH_URL,
             headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
             json={"q": query, "gl": "us", "hl": "en", "num": 100},
-            timeout=10,
+            timeout=12,
         ).json()
         for item in r.get("organic", list()):
             link = item.get("link", "")
@@ -101,7 +102,7 @@ def search_serper_maps(query):
             SERPER_PLACES_URL,
             headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
             json={"q": query, "gl": "us", "hl": "en"},
-            timeout=10,
+            timeout=12,
         ).json()
         for item in r.get("places", list()):
             site = item.get("website", "")
@@ -145,8 +146,7 @@ def discover_businesses(industry, location):
             if SERPER_API_KEY:
                 futs.append(pool.submit(search_serper_web, q))
                 futs.append(pool.submit(search_serper_maps, q))
-            else:
-                futs.append(pool.submit(search_ddgs_fallback, q, idx))
+            futs.append(pool.submit(search_ddgs_fallback, q, idx))
         for f in as_completed(futs):
             raw.extend(f.result())
 
