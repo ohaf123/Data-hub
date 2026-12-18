@@ -1,0 +1,35 @@
+name: Autonomous US Lead Harvester
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  harvest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Background Harvester
+        run: python harvester.py
+
+      - name: Save Verified Leads to Repository Vault
+        run: |
+          git config user.name "LeadHarvesterBot"
+          git config user.email "bot@https://github.com"
+          git add leads_vault.db
+          git commit -m "Auto-harvest verified US business leads" || exit 0
+          git push
