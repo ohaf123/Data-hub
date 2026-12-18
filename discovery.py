@@ -214,3 +214,16 @@ def run_full_discovery(industry, location, deep_places=True):
 
     ded, seen_names = dict(), set()
     for it in raw:
+        d = root_domain(it["Website"])
+        nk = re.sub(r"[^a-z0-9]", "", it["Business Name"].lower())
+        key = d if d else f"npi_{nk}_{it['Location']}"
+        if not key or key in ded or (nk and nk in seen_names):
+            if d in ded and not ded[d]["Phone"] and it["Phone"]:
+                ded[d]["Phone"] = it["Phone"]
+            continue
+        ded[key] = it
+        if nk:
+            seen_names.add(nk)
+
+    ordered = sorted(ded.values(), key=lambda x: (0 if x["Website"] else 1))
+    return ordered, state_code, len(q_pairs), list(errors)
