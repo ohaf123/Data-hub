@@ -13,10 +13,10 @@ from storage import root_domain
 from verifier import verify_phone
 
 _raw_serper = str(st.secrets.get("SERPER_API_KEY", "")).strip()
-SERPER_KEY = "" if (not _raw_serper or _raw_serper.startswith("paste_")) else _raw_serper
+SERPER_KEY = "" if (not _raw_serper or _raw_serper.startswith("paste_") or _raw_serper.startswith("your_")) else _raw_serper
 
 _raw_gemini = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
-GEMINI_KEY = "" if (not _raw_gemini or _raw_gemini.startswith("paste_")) else _raw_gemini
+GEMINI_KEY = "" if (not _raw_gemini or _raw_gemini.startswith("paste_") or _raw_gemini.startswith("your_")) else _raw_gemini
 
 WEB_URL = "https://google." + "serper.dev" + "/search"
 MAP_URL = "https://google." + "serper.dev" + "/places"
@@ -59,41 +59,31 @@ def expand_queries(industry, cities):
     categories = resolve_industry_categories(industry)
     if GEMINI_KEY:
         try:
-            prompt = (
-                f"Generate 12 distinct commercial sub-niche search phrases for '{industry}' in the USA. "
-                f"Return ONLY a JSON array of strings."
-            )
-            r = requests.post(
-                f"{GEMINI_URL}?key={GEMINI_KEY}",
-                json={"contents": [{"parts": [{"text": prompt}]}]},
-                timeout=8,
-            ).json()
-            txt = r["candidates"][0]["content"]["parts"][0]["text"].strip()
-            txt = re.sub(r"^```json|```$", "", txt, flags=re.MULTILINE).strip()
+            prompt = f"Generate 10 commercial sub-niche search phrases for '{industry}' in the USA. Return ONLY a JSON array of strings."
+            r = requests.post(f"{GEMINI_URL}?key={GEMINI_KEY}", json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=8).json()
+            txt = re.sub(r"^```json|```$", "", r["candidates"][0]["content"]["parts"][0]["text"].strip(), flags=re.MULTILINE).strip()
             ai_cats = json.loads(txt)
             if isinstance(ai_cats, list) and ai_cats:
                 categories = list(dict.fromkeys(categories + ai_cats))
         except Exception:
             pass
 
-    pairs = list()
-    seen = set()
-    for idx, city in enumerate(cities[:18]):
-        for offset in range(3):
+    pairs, seen = list(), set()
+    for idx, city in enumerate(cities[:16]):
+        for offset in range(2):
             cat = categories[(idx + offset) % len(categories)]
             q = f"{cat} in {city}"
             if q.lower() not in seen:
                 seen.add(q.lower())
                 pairs.append((q, city))
-    return pairs[:48], categories
+    return pairs[:32], categories
 
 def hit_serper_web(q, city_label):
     out = list()
     if not SERPER_KEY:
         return out, ""
-    hdrs = {"X-API-KEY": SERPER_KEY, "Content-Type": "application/json"}
     try:
-        r = requests.post(WEB_URL, headers=hdrs, json={"q": q, "gl": "us", "hl": "en", "num": 20}, timeout=12)
+        r = requests.post(WEB_URL, headers={"X-API-KEY": SERPER_KEY, "Content-Type": "application/json"}, json={"q": q, "gl": "us", "hl": "en", "num": 20}, timeout=12)
         data = r.json()
         if r.status_code != 200:
             return out, data.get("message", f"HTTP {r.status_code}")
@@ -101,12 +91,7 @@ def hit_serper_web(q, city_label):
             lk = it.get("link", "")
             if lk and is_valid_site(lk):
                 tt = re.split(r"[|\-\–\—:]", it.get("title", ""))[0].strip()
-                out.append({
-                    "Business Name": tt if 2 < len(tt) < 65 else root_domain(lk),
-                    "Website": f"{urlparse(lk).scheme}://{urlparse(lk).netloc}",
-                    "Phone": verify_phone(it.get("snippet", "")),
-                    "Location": city_label,
-                })
+                out.append({"Business Name": tt if 2 < len(tt) < 65 else root_domain(lk), "Website": f"{urlparse(lk).scheme}://{urlparse(lk).netloc}", "Phone": verify_phone(it.get("snippet", "")), "Location": city_label})
     except Exception:
         pass
     return out, ""
@@ -115,24 +100,18 @@ def hit_serper_places(q, city_label, page=1):
     out = list()
     if not SERPER_KEY:
         return out, ""
-    hdrs = {"X-API-KEY": SERPER_KEY, "Content-Type": "application/json"}
     payload = {"q": q, "gl": "us", "hl": "en"}
     if page > 1:
         payload["page"] = page
     try:
-        r = requests.post(MAP_URL, headers=hdrs, json=payload, timeout=12)
+        r = requests.post(MAP_URL, headers={"X-API-KEY": SERPER_KEY, "Content-Type": "application/json"}, json=payload, timeout=12)
         data = r.json()
         if r.status_code != 200:
             return out, data.get("message", f"HTTP {r.status_code}")
         for it in data.get("places", list()):
             ws = it.get("website", "")
             if ws and is_valid_site(ws):
-                out.append({
-                    "Business Name": it.get("title", "").strip(),
-                    "Website": f"{urlparse(ws).scheme}://{urlparse(ws).netloc}",
-                    "Phone": verify_phone(it.get("phoneNumber", "")),
-                    "Location": it.get("address") or city_label,
-                })
+                out.append({"Business Name": it.get("title", "").strip(), "Website": f"{urlparse(ws).scheme}://{urlparse(ws).netloc}", "Phone": verify_phone(it.get("phoneNumber", "")), "Location": it.get("address") or city_label})
     except Exception:
         pass
     return out, ""
@@ -143,29 +122,28 @@ def hit_ddgs_web(q, city_label, idx):
     try:
         time.sleep(random.uniform(0.1, 0.25))
         with DDGS() as d:
-            for r in d.text(q, region="us-en", backend=bks[idx % 3], max_results=45):
+            for r in d.text(q, region="us-en", backend=bks[idx % 3], max_results=40):
                 h = r.get("href", "")
                 if is_valid_site(h):
                     tt = re.split(r"[|\-\–\—:]", r.get("title", ""))[0].strip()
-                    out.append({
-                        "Business Name": tt if 2 < len(tt) < 65 else root_domain(h),
-                        "Website": f"{urlparse(h).scheme}://{urlparse(h).netloc}",
-                        "Phone": verify_phone(r.get("body", "")),
-                        "Location": city_label,
-                    })
+                    out.append({"Business Name": tt if 2 < len(tt) < 65 else root_domain(h), "Website": f"{urlparse(h).scheme}://{urlparse(h).netloc}", "Phone": verify_phone(r.get("body", "")), "Location": city_label})
     except Exception:
         pass
     return out
 
 def fetch_osm_supplement(categories, is_state, state_code, fallback_loc):
     out = list()
-    stems = [re.sub(r"[^a-zA-Z0-9]", "", c.split()[0]) for c in categories[:4] if len(c.split()[0]) >= 3]
-    kw = "|".join(dict.fromkeys(stems))[:65]
+    raw_stems = list()
+    for c in categories[:5]:
+        w = re.sub(r"[^a-zA-Z0-9]", "", c.split()[0].lower())
+        if len(w) >= 3:
+            raw_stems.append(w[:-1] if w.endswith("s") and len(w) > 4 else w)
+    kw = "|".join(dict.fromkeys(raw_stems))[:65]
     if not kw:
         return out
     try:
         area = f'area["ISO3166-2"="US-{state_code}"]->.a;' if (is_state and state_code) else f'area["name"="{fallback_loc.split(",")[0].strip()}"]->.a;'
-        q = f'[out:json][timeout:22];{area}(nwr["name"~"{kw}",i]["website"](area.a);nwr["shop"~"{kw}",i]["website"](area.a);nwr["craft"~"{kw}",i]["website"](area.a);nwr["office"~"{kw}",i]["website"](area.a);nwr["healthcare"~"{kw}",i]["website"](area.a););out center 3500;'
+        q = f'[out:json][timeout:22];{area}(nwr["name"~"{kw}",i]["website"](area.a);nwr["shop"~"{kw}",i]["website"](area.a);nwr["craft"~"{kw}",i]["website"](area.a);nwr["office"~"{kw}",i]["website"](area.a);nwr["amenity"~"{kw}",i]["website"](area.a);nwr["healthcare"~"{kw}",i]["website"](area.a););out center 3500;'
         r = requests.post(OSM_URL, data={"data": q}, headers=HEADERS, timeout=25).json()
         for el in r.get("elements", list()):
             t = el.get("tags", dict())
@@ -175,12 +153,7 @@ def fetch_osm_supplement(categories, is_state, state_code, fallback_loc):
                 st = st if st.startswith("http") else "https://" + st
                 if is_valid_site(st):
                     ct = t.get("addr:city") or fallback_loc
-                    out.append({
-                        "Business Name": nm,
-                        "Website": f"{urlparse(st).scheme}://{urlparse(st).netloc}",
-                        "Phone": verify_phone(t.get("phone") or t.get("contact:phone") or ""),
-                        "Location": f"{ct}, {state_code}" if state_code and state_code not in str(ct) else str(ct),
-                    })
+                    out.append({"Business Name": nm, "Website": f"{urlparse(st).scheme}://{urlparse(st).netloc}", "Phone": verify_phone(t.get("phone") or t.get("contact:phone") or ""), "Location": f"{ct}, {state_code}" if state_code and state_code not in str(ct) else str(ct)})
     except Exception:
         pass
     return out
@@ -220,42 +193,7 @@ def run_full_discovery(industry, location, deep_places=True):
                 futs.append(pool.submit(hit_serper_places, q, city_label, 1))
                 if deep_places:
                     futs.append(pool.submit(hit_serper_places, q, city_label, 2))
-                    futs.append(pool.submit(hit_serper_places, q, city_label, 3))
-            else:
+            if idx < 12:
                 futs.append(pool.submit(hit_ddgs_web, q, city_label, idx))
 
         osm_fut = pool.submit(fetch_osm_supplement, categories, is_state, state_code, location)
-        npi_fut = pool.submit(fetch_npi_supplement, industry, state_code, cities)
-
-        for f in as_completed(futs):
-            res = f.result()
-            if isinstance(res, tuple):
-                items, err = res
-                if err:
-                    errors.add(err)
-                raw.extend(items)
-            else:
-                raw.extend(res)
-
-        raw.extend(osm_fut.result())
-        raw.extend(npi_fut.result())
-
-    if errors and not raw:
-        st.warning(f"Serper API Notice: {', '.join(errors)} — automatically using OpenStreetMap, NPI & Web engines.")
-
-    ded, seen_names = dict(), set()
-    for it in raw:
-        d = root_domain(it["Website"])
-        nk = re.sub(r"[^a-z0-9]", "", it["Business Name"].lower())
-        key = d if d else f"npi_{nk}_{it['Location']}"
-        if not key or key in ded or (nk and nk in seen_names):
-            if d in ded and not ded[d]["Phone"] and it["Phone"]:
-                ded[d]["Phone"] = it["Phone"]
-            continue
-        ded[key] = it
-        if nk:
-            seen_names.add(nk)
-
-    ordered = sorted(ded.values(), key=lambda x: (0 if x["Website"] else 1))
-    return ordered, state_code, len(q_pairs), list(errors)
-
