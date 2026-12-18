@@ -1,6 +1,6 @@
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
@@ -15,9 +15,10 @@ PHONE_RE = re.compile(r"(?:\+?1[-.\s]?)?\(?([2-9][0-9]{2})\)?[-.\s]?([2-9][0-9]{
 BAD_EMAIL = (
     "sentry", "example", "wixpress", "squarespace", "shopify", "wordpress", "wpengine",
     "godaddy", "bluehost", "hostgator", "john@doe", "jane@doe", "test@", "noreply",
-    "no-reply", "domain.com", "email.com", "yourdomain", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"
+    "no-reply", "domain.com", "email.com", "yourdomain", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp",
 )
-BAD_NAMES = {"my website", "home", "welcome", "index", "contact", "contact us", "about", "about us", "services"}
+BAD_SOCIAL = ("/sharer", "/share", "/intent/", "/login", "/signup", "/policies", "/help", "/watch?", "/hashtag/", "share.php", "/plugins/", "/dialog/")
+
 
 def verify_phone(raw):
     m = PHONE_RE.search(str(raw))
@@ -25,124 +26,142 @@ def verify_phone(raw):
         return ""
     return f"({m.group(1)}) {m.group(2)}-{m.group(3)}"
 
+
+def host_of(u):
+    h = urlparse(u if "//" in u else "https://" + u).netloc.lower()
+    return h[4:] if h.startswith("www.") else h
+
+
+def classify(url):
+    h = host_of(url)
+    if h.endswith("linkedin.com"):
+        return "li"
+    if h.endswith("facebook.com"):
+        return "fb"
+    if h.endswith("instagram.com"):
+        return "ig"
+    if h in ("x.com", "twitter.com"):
+        return "x"
+    if h.endswith("youtube.com"):
+        return "yt"
+    return ""
+
+
 def verify_social(href, kind):
     low = href.lower().strip()
-    if any(x in low for x in ("/sharer", "/share", "/intent/", "/login", "/signup", "/policies", "/help", "/watch?", "/hashtag/", "share.php", "/plugins/")):
+    if any(x in low for x in BAD_SOCIAL):
         return ""
     clean = href.split("?")[0].rstrip("/")
     if clean.startswith("//"):
         clean = "https:" + clean
-    if kind == "li" and ("linkedin." + "com") in low and ("/company/" in low or "/in/" in low or "/school/" in low):
-        return clean
-    if kind == "fb" and ("facebook." + "com") in low and len(clean.split("facebook." + "com")[-1]) > 1:
-        return clean
-    if kind == "ig" and ("instagram." + "com") in low and len(clean.split("instagram." + "com")[-1]) > 1:
-        return clean
-    if kind == "x" and (("twitter." + "com") in low or ("x." + "com/") in low) and len(clean.split(".com/")[-1]) > 1:
-        return clean
-    if kind == "yt" and ("youtube." + "com") in low and any(p in low for p in ("/@", "/c/", "/channel/", "/user/")):
-        return clean
+    path = urlparse(clean if "//" in clean else "https://" + clean).path.strip("/")
+    if kind == "li":
+        return clean if path.startswith(("company/", "in/", "school/")) else ""
+    if kind in ("fb", "ig", "x"):
+        return clean if len(path) > 1 else ""
+    if kind == "yt":
+        return clean if path.startswith(("@", "c/", "channel/", "user/")) else ""
     return ""
 
-def scan_soup_socials(soup, sc, others):
-    for script in soup.find_all("script", type="application/ld+json"):
-        for m in re.findall(r'https?://[^"\s\\]+', script.string or ""):
-            ml = m.lower()
-            if ("linkedin." + "com") in ml and not sc["LinkedIn"]:
-                sc["LinkedIn"] = verify_social(m, "li")
-            elif ("facebook." + "com") in ml and not sc["Facebook"]:
-                sc["Facebook"] = verify_social(m, "fb")
-            elif ("instagram." + "com") in ml and not sc["Instagram"]:
-                sc["Instagram"] = verify_social(m, "ig")
-            elif ("x." + "com/") in ml or ("twitter." + "com") in ml:
-                xs = verify_social(m, "x")
-                if xs:
-                    others.add(xs)
-            elif ("youtube." + "com") in ml:
-                ys = verify_social(m, "yt")
-                if ys:
-                    others.add(ys)
+
+def add_social(url, sc, others):
+    kind = classify(url)
+    if not kind:
+        return
+    v = verify_social(url, kind)
+    if not v:
+        return
+    if kind == "li":
+        sc["LinkedIn"] = sc["LinkedIn"] or v
+    elif kind == "fb":
+        sc["Facebook"] = sc["Facebook"] or v
+    elif kind == "ig":
+        sc["Instagram"] = sc["Instagram"] or v
+    else:
+        others.add(v)
+
 
 def enrich_single(biz):
     u = biz.get("Website", "")
-    em = set()
-    ph = {biz["Phone"]} if biz.get("Phone") else set()
-    sc = {"LinkedIn": "", "Facebook": "", "Instagram": "", "Other Socials": ""}
-    others = set()
-    vname = ""
+    base_phone = biz.get("Phone", "") or ""
+    em = {e for e in str(biz.get("Email", "")).split(", ") if e}
+    ph = set()
+    sc = {k: (biz.get(k) or "") for k in ("LinkedIn", "Facebook", "Instagram", "Other Socials")}
+    others = {x for x in str(sc["Other Socials"]).split(", ") if x}
 
-    if not u:
-        biz.update({"Email": "", "LinkedIn": "", "Facebook": "", "Instagram": "", "Other Socials": "", "Verified": "Phone Only"})
-        return biz
-
-    subpages = [u, urljoin(u, "/contact"), urljoin(u, "/contact-us"), urljoin(u, "/about"), urljoin(u, "/about-us"), urljoin(u, "/team")]
-    for idx, pg in enumerate(subpages):
-        try:
-            r = requests.get(pg, headers=HEADERS, timeout=5, allow_redirects=True)
-            if r.status_code != 200 or "text/html" not in r.headers.get("Content-Type", ""):
-                continue
-            ht = r.text
-            sp = BeautifulSoup(ht, "html.parser")
-            if idx == 0 and not vname:
-                og = sp.find("meta", property="og:site_name")
-                cand_name = og["content"].strip() if (og and og.get("content")) else ""
-                if 2 < len(cand_name) < 60 and cand_name.lower() not in BAD_NAMES:
-                    vname = cand_name
-
-            scan_soup_socials(sp, sc, others)
-
-            for a in sp.find_all("a", href=True):
-                hr = a["href"].strip()
-                lw = hr.lower()
-                if lw.startswith("mailto:"):
-                    e = lw.replace("mailto:", "").split("?")[0].strip()
-                    if EMAIL_RE.match(e) and not any(b in e for b in BAD_EMAIL):
-                        em.add(e)
-                elif lw.startswith("tel:"):
-                    p = verify_phone(hr)
+    if u:
+        dom = host_of(u)
+        pages = [u, urljoin(u, "/contact"), urljoin(u, "/about"), urljoin(u, "/contact-us")]
+        for pg in pages:
+            try:
+                r = requests.get(pg, headers=HEADERS, timeout=5, allow_redirects=True)
+                if r.status_code != 200 or "text/html" not in r.headers.get("Content-Type", ""):
+                    continue
+                ht = r.text[:600000]
+                sp = BeautifulSoup(ht, "html.parser")
+                for script in sp.find_all("script", type="application/ld+json"):
+                    for m in re.findall(r'https?://[^"\s\\]+', script.string or ""):
+                        add_social(m, sc, others)
+                for a in sp.find_all("a", href=True):
+                    hr = a["href"].strip()
+                    lw = hr.lower()
+                    if lw.startswith("mailto:"):
+                        e = lw.replace("mailto:", "").split("?")[0].strip()
+                        if EMAIL_RE.fullmatch(e) and not any(b in e for b in BAD_EMAIL):
+                            em.add(e)
+                    elif lw.startswith("tel:"):
+                        p = verify_phone(hr)
+                        if p:
+                            ph.add(p)
+                    else:
+                        add_social(hr, sc, others)
+                for e in EMAIL_RE.findall(ht):
+                    if not any(b in e.lower() for b in BAD_EMAIL):
+                        em.add(e.lower())
+                for m in PHONE_RE.finditer(sp.get_text(" ")[:200000]):
+                    p = verify_phone(m.group(0))
                     if p:
                         ph.add(p)
-                elif ("linkedin." + "com") in lw and not sc["LinkedIn"]:
-                    sc["LinkedIn"] = verify_social(hr, "li")
-                elif ("facebook." + "com") in lw and not sc["Facebook"]:
-                    sc["Facebook"] = verify_social(hr, "fb")
-                elif ("instagram." + "com") in lw and not sc["Instagram"]:
-                    sc["Instagram"] = verify_social(hr, "ig")
-                elif ("x." + "com/") in lw or ("twitter." + "com") in lw:
-                    xs = verify_social(hr, "x")
-                    if xs:
-                        others.add(xs)
-                elif ("youtube." + "com") in lw:
-                    ys = verify_social(hr, "yt")
-                    if ys:
-                        others.add(ys)
+                has_social = sc["LinkedIn"] or sc["Facebook"] or sc["Instagram"] or others
+                if em and has_social:
+                    break
+            except Exception:
+                continue
+        emails = sorted(em, key=lambda e: (0 if e.endswith(dom) else 1, e))
+    else:
+        emails = sorted(em)
 
-            for e in EMAIL_RE.findall(ht):
-                if not any(b in e.lower() for b in BAD_EMAIL):
-                    em.add(e.lower())
-            for m in PHONE_RE.finditer(ht):
-                p = verify_phone(m.group(0))
-                if p:
-                    ph.add(p)
-            if em and sc["LinkedIn"] and sc["Facebook"] and sc["Instagram"]:
-                break
-        except Exception:
-            continue
-
-    if vname:
-        biz["Business Name"] = vname
+    phones = ([base_phone] if base_phone else []) + sorted(p for p in ph if p != base_phone)
     sc["Other Socials"] = ", ".join(sorted(others)[:2])
-    biz["Email"] = ", ".join(sorted(em)[:2])
-    biz["Phone"] = ", ".join(sorted(ph)[:2])
+    biz["Email"] = ", ".join(emails[:2])
+    biz["Phone"] = ", ".join(phones[:3])
     biz.update(sc)
     has_social = bool(sc["LinkedIn"] or sc["Facebook"] or sc["Instagram"] or sc["Other Socials"])
-    biz["Verified"] = "Full Verified" if (has_social and (biz["Email"] or biz["Phone"])) else ("Socials Found" if has_social else "Contact Only")
+    if biz["Email"] and has_social:
+        biz["Verified"] = "Full Verified"
+    elif biz["Email"]:
+        biz["Verified"] = "Email Found"
+    elif has_social:
+        biz["Verified"] = "Socials Found"
+    else:
+        biz["Verified"] = "Contact Only"
     return biz
 
-def enrich_batch(cands, cb=None):
-    out, tot = list(), len(cands)
-    with ThreadPoolExecutor(max_workers=180) as pool:
-        futs = [pool.submit(enrich_single, c) for c in cands]
+
+def safe_enrich(biz):
+    try:
+        return enrich_single(biz)
+    except Exception:
+        for k in ("Email", "LinkedIn", "Facebook", "Instagram", "Other Socials"):
+            biz.setdefault(k, "")
+        biz["Verified"] = "Contact Only"
+        return biz
+
+
+def enrich_batch(cands, cb=None, workers=60):
+    out, tot = [], len(cands)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(safe_enrich, c) for c in cands]
         for i, f in enumerate(as_completed(futs), 1):
             out.append(f.result())
             if cb:
