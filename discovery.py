@@ -3,9 +3,10 @@ import random
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 import requests
 import streamlit as st
+from bs4 import BeautifulSoup
 from ddgs import DDGS
 from states import STATE_HUBS
 from industries import resolve_industry_categories
@@ -13,16 +14,14 @@ from storage import root_domain
 from verifier import verify_phone
 
 _raw_serper = str(st.secrets.get("SERPER_API_KEY", "")).strip()
-SERPER_KEY = "" if (not _raw_serper or _raw_serper.startswith("paste_") or _raw_serper.startswith("your_")) else _raw_serper
-
-_raw_gemini = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
-GEMINI_KEY = "" if (not _raw_gemini or _raw_gemini.startswith("paste_") or _raw_gemini.startswith("your_")) else _raw_gemini
+SERPER_KEY = "" if (not _raw_serper or _raw_serper.startswith(("paste_", "your_"))) else _raw_serper
 
 WEB_URL = "https://google." + "serper.dev" + "/search"
 MAP_URL = "https://google." + "serper.dev" + "/places"
-GEMINI_URL = "https://generativelanguage." + "googleapis.com" + "/v1beta/models/gemini-2.5-flash:generateContent"
+GEO_URL = "https://nominatim." + "openstreetmap.org" + "/search"
 OSM_URL = "https://overpass-api." + "de" + "/api/interpreter"
 NPI_URL = "https://npiregistry.cms." + "hhs.gov" + "/api/"
+CC_URL = "https://index." + "commoncrawl.org" + "/CC-MAIN-2025-51-index"
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"}
 
@@ -55,107 +54,112 @@ def resolve_location(loc):
     suf = f", {st_code}" if st_code else ""
     return False, st_code, [base, f"North {city}{suf}", f"South {city}{suf}", f"East {city}{suf}", f"West {city}{suf}", f"Downtown {city}{suf}"]
 
-def expand_queries(industry, cities):
-    categories = resolve_industry_categories(industry)
-    if GEMINI_KEY:
+# 1. COMMON CRAWL INDEX SCRAPER (Billions of indexed domains, zero rate limits)
+def fetch_common_crawl(categories, location_label, limit=600):
+    out = list()
+    stems = [re.sub(r"[^a-zA-Z0-9]", "", c.split()[0].lower()) for c in categories[:3] if len(c.split()[0]) >= 3]
+    for stem in dict.fromkeys(stems):
         try:
-            prompt = f"Generate 10 commercial sub-niche search phrases for '{industry}' in the USA. Return ONLY a JSON array of strings."
-            r = requests.post(f"{GEMINI_URL}?key={GEMINI_KEY}", json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=8).json()
-            txt = re.sub(r"^```json|```$", "", r["candidates"][0]["content"]["parts"][0]["text"].strip(), flags=re.MULTILINE).strip()
-            ai_cats = json.loads(txt)
-            if isinstance(ai_cats, list) and ai_cats:
-                categories = list(dict.fromkeys(categories + ai_cats))
+            r = requests.get(
+                CC_URL,
+                params={"url": f"*.com/*{stem}*", "output": "json", "limit": limit // max(len(stems), 1), "filter": "status:200"},
+                headers=HEADERS,
+                timeout=12,
+            )
+            if r.status_code != 200:
+                continue
+            for line in r.text.splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                raw_url = rec.get("url", "")
+                if raw_url and is_valid_site(raw_url):
+                    dom = root_domain(raw_url)
+                    clean_name = dom.split(".")[0].replace("-", " ").title()
+                    out.append({"Business Name": clean_name, "Website": f"https://{dom}", "Phone": "", "Location": location_label})
         except Exception:
-            pass
+            continue
+    return out
 
-    pairs, seen = list(), set()
-    for idx, city in enumerate(cities[:16]):
-        for offset in range(2):
-            cat = categories[(idx + offset) % len(categories)]
-            q = f"{cat} in {city}"
-            if q.lower() not in seen:
-                seen.add(q.lower())
-                pairs.append((q, city))
-    return pairs[:32], categories
-
-def hit_serper_web(q, city_label):
+# 2. PARALLEL CITY BOUNDING-BOX OPENSTREETMAP ENGINE (Fast, avoids state-wide timeout)
+def fetch_city_bbox_osm(categories, city):
     out = list()
-    if not SERPER_KEY:
-        return out, ""
+    if any(city.startswith(p) for p in ("North ", "South ", "East ", "West ", "Downtown ")):
+        return out
+    stems = [re.sub(r"[^a-zA-Z0-9]", "", c.split()[0].lower()) for c in categories[:4] if len(c.split()[0]) >= 3]
+    stems = [w[:-1] if w.endswith("s") and len(w) > 4 else w for w in stems]
+    kw = "|".join(dict.fromkeys(stems))[:60]
+    if not kw:
+        return out
     try:
-        r = requests.post(WEB_URL, headers={"X-API-KEY": SERPER_KEY, "Content-Type": "application/json"}, json={"q": q, "gl": "us", "hl": "en", "num": 20}, timeout=12)
-        data = r.json()
-        if r.status_code != 200:
-            return out, data.get("message", f"HTTP {r.status_code}")
-        for it in data.get("organic", list()):
-            lk = it.get("link", "")
-            if lk and is_valid_site(lk):
-                tt = re.split(r"[|\-\–\—:]", it.get("title", ""))[0].strip()
-                out.append({"Business Name": tt if 2 < len(tt) < 65 else root_domain(lk), "Website": f"{urlparse(lk).scheme}://{urlparse(lk).netloc}", "Phone": verify_phone(it.get("snippet", "")), "Location": city_label})
-    except Exception:
-        pass
-    return out, ""
-
-def hit_serper_places(q, city_label, page=1):
-    out = list()
-    if not SERPER_KEY:
-        return out, ""
-    payload = {"q": q, "gl": "us", "hl": "en"}
-    if page > 1:
-        payload["page"] = page
-    try:
-        r = requests.post(MAP_URL, headers={"X-API-KEY": SERPER_KEY, "Content-Type": "application/json"}, json=payload, timeout=12)
-        data = r.json()
-        if r.status_code != 200:
-            return out, data.get("message", f"HTTP {r.status_code}")
-        for it in data.get("places", list()):
-            ws = it.get("website", "")
-            if ws and is_valid_site(ws):
-                out.append({"Business Name": it.get("title", "").strip(), "Website": f"{urlparse(ws).scheme}://{urlparse(ws).netloc}", "Phone": verify_phone(it.get("phoneNumber", "")), "Location": it.get("address") or city_label})
-    except Exception:
-        pass
-    return out, ""
-
-def hit_ddgs_web(q, city_label, idx):
-    out = list()
-    bks = ["auto", "html", "lite"]
-    try:
-        time.sleep(random.uniform(0.1, 0.25))
-        with DDGS() as d:
-            for r in d.text(q, region="us-en", backend=bks[idx % 3], max_results=40):
-                h = r.get("href", "")
-                if is_valid_site(h):
-                    tt = re.split(r"[|\-\–\—:]", r.get("title", ""))[0].strip()
-                    out.append({"Business Name": tt if 2 < len(tt) < 65 else root_domain(h), "Website": f"{urlparse(h).scheme}://{urlparse(h).netloc}", "Phone": verify_phone(r.get("body", "")), "Location": city_label})
+        g = requests.get(GEO_URL, params={"q": city, "format": "json", "limit": 1, "countrycodes": "us"}, headers=HEADERS, timeout=7).json()
+        if not g:
+            return out
+        s, n, w, e = g[0]["boundingbox"]
+        q = f'[out:json][timeout:15];(nwr["name"~"{kw}",i]["website"]({s},{w},{n},{e});nwr["shop"~"{kw}",i]["website"]({s},{w},{n},{e});nwr["craft"~"{kw}",i]["website"]({s},{w},{n},{e});nwr["office"~"{kw}",i]["website"]({s},{w},{n},{e});nwr["amenity"~"{kw}",i]["website"]({s},{w},{n},{e});nwr["healthcare"~"{kw}",i]["website"]({s},{w},{n},{e}););out center 500;'
+        r = requests.post(OSM_URL, data={"data": q}, headers=HEADERS, timeout=16).json()
+        for el in r.get("elements", list()):
+            t = el.get("tags", dict())
+            nm = t.get("name", "").strip()
+            st_url = (t.get("website") or t.get("contact:website") or "").strip()
+            if nm and st_url:
+                st_url = st_url if st_url.startswith("http") else "https://" + st_url
+                if is_valid_site(st_url):
+                    out.append({"Business Name": nm, "Website": f"{urlparse(st_url).scheme}://{urlparse(st_url).netloc}", "Phone": verify_phone(t.get("phone") or t.get("contact:phone") or ""), "Location": city})
     except Exception:
         pass
     return out
 
-def fetch_osm_supplement(categories, is_state, state_code, fallback_loc):
+# 3. CHAMBER OF COMMERCE & PUBLIC DIRECTORY SPIDER
+def spider_directory_page(dir_url, city_label):
     out = list()
-    raw_stems = list()
-    for c in categories[:5]:
-        w = re.sub(r"[^a-zA-Z0-9]", "", c.split()[0].lower())
-        if len(w) >= 3:
-            raw_stems.append(w[:-1] if w.endswith("s") and len(w) > 4 else w)
-    kw = "|".join(dict.fromkeys(raw_stems))[:65]
-    if not kw:
-        return out
     try:
-        area = f'area["ISO3166-2"="US-{state_code}"]->.a;' if (is_state and state_code) else f'area["name"="{fallback_loc.split(",")[0].strip()}"]->.a;'
-        q = f'[out:json][timeout:22];{area}(nwr["name"~"{kw}",i]["website"](area.a);nwr["shop"~"{kw}",i]["website"](area.a);nwr["craft"~"{kw}",i]["website"](area.a);nwr["office"~"{kw}",i]["website"](area.a);nwr["amenity"~"{kw}",i]["website"](area.a);nwr["healthcare"~"{kw}",i]["website"](area.a););out center 3500;'
-        r = requests.post(OSM_URL, data={"data": q}, headers=HEADERS, timeout=25).json()
-        for el in r.get("elements", list()):
-            t = el.get("tags", dict())
-            nm = t.get("name", "").strip()
-            st = (t.get("website") or t.get("contact:website") or "").strip()
-            if nm and st:
-                st = st if st.startswith("http") else "https://" + st
-                if is_valid_site(st):
-                    ct = t.get("addr:city") or fallback_loc
-                    out.append({"Business Name": nm, "Website": f"{urlparse(st).scheme}://{urlparse(st).netloc}", "Phone": verify_phone(t.get("phone") or t.get("contact:phone") or ""), "Location": f"{ct}, {state_code}" if state_code and state_code not in str(ct) else str(ct)})
+        r = requests.get(dir_url, headers=HEADERS, timeout=6)
+        if r.status_code != 200:
+            return out
+        soup = BeautifulSoup(r.text, "html.parser")
+        for a in soup.find_all("a", href=True):
+            href = urljoin(dir_url, a["href"].strip())
+            txt = a.get_text(" ", strip=True)
+            if href.startswith("http") and is_valid_site(href) and 2 < len(txt) < 65:
+                out.append({"Business Name": txt, "Website": f"{urlparse(href).scheme}://{urlparse(href).netloc}", "Phone": "", "Location": city_label})
     except Exception:
         pass
+    return out
+
+def hit_serper_or_web(q, city_label, idx, deep_places=True):
+    out = list()
+    if SERPER_KEY:
+        hdrs = {"X-API-KEY": SERPER_KEY, "Content-Type": "application/json"}
+        try:
+            r = requests.post(WEB_URL, headers=hdrs, json={"q": q, "gl": "us", "hl": "en", "num": 20}, timeout=10).json()
+            for it in r.get("organic", list()):
+                lk = it.get("link", "")
+                if lk and is_valid_site(lk):
+                    tt = re.split(r"[|\-\–\—:]", it.get("title", ""))[0].strip()
+                    out.append({"Business Name": tt if 2 < len(tt) < 65 else root_domain(lk), "Website": f"{urlparse(lk).scheme}://{urlparse(lk).netloc}", "Phone": verify_phone(it.get("snippet", "")), "Location": city_label})
+            pages = [1, 2] if deep_places else [1]
+            for pg in pages:
+                pl = {"q": q, "gl": "us", "hl": "en"} if pg == 1 else {"q": q, "gl": "us", "hl": "en", "page": pg}
+                rm = requests.post(MAP_URL, headers=hdrs, json=pl, timeout=10).json()
+                for it in rm.get("places", list()):
+                    ws = it.get("website", "")
+                    if ws and is_valid_site(ws):
+                        out.append({"Business Name": it.get("title", "").strip(), "Website": f"{urlparse(ws).scheme}://{urlparse(ws).netloc}", "Phone": verify_phone(it.get("phoneNumber", "")), "Location": it.get("address") or city_label})
+        except Exception:
+            pass
+    else:
+        bks = ["auto", "html", "lite"]
+        try:
+            time.sleep(random.uniform(0.1, 0.25))
+            with DDGS() as d:
+                for r in d.text(q, region="us-en", backend=bks[idx % 3], max_results=40):
+                    h = r.get("href", "")
+                    if is_valid_site(h):
+                        tt = re.split(r"[|\-\–\—:]", r.get("title", ""))[0].strip()
+                        out.append({"Business Name": tt if 2 < len(tt) < 65 else root_domain(h), "Website": f"{urlparse(h).scheme}://{urlparse(h).netloc}", "Phone": verify_phone(r.get("body", "")), "Location": city_label})
+        except Exception:
+            pass
     return out
 
 def fetch_npi_supplement(industry, state_code, cities):
@@ -163,7 +167,7 @@ def fetch_npi_supplement(industry, state_code, cities):
     if not any(k in industry.lower() for k in HEALTH_KW):
         return out
     clean_cities = [c for c in cities if not any(c.startswith(p) for p in ("North ", "South ", "East ", "West ", "Downtown "))]
-    for c in clean_cities[:14]:
+    for c in clean_cities[:12]:
         p = {"version": "2.1", "enumeration_type": "NPI-2", "taxonomy_description": industry, "city": c.split(",")[0].strip(), "limit": 100}
         if state_code:
             p["state"] = state_code
@@ -181,53 +185,7 @@ def fetch_npi_supplement(industry, state_code, cities):
 
 def run_full_discovery(industry, location, deep_places=True):
     is_state, state_code, cities = resolve_location(location)
-    q_pairs, categories = expand_queries(industry, cities)
+    categories = resolve_industry_categories(industry)
+    q_pairs = [(f"{categories[i % len(categories)]} in {c}", c) for i, c in enumerate(cities[:16])]
     raw = list()
-    errors = set()
-
-    with ThreadPoolExecutor(max_workers=35) as pool:
-        futs = list()
-        for idx, (q, city_label) in enumerate(q_pairs):
-            if SERPER_KEY:
-                futs.append(pool.submit(hit_serper_web, q, city_label))
-                futs.append(pool.submit(hit_serper_places, q, city_label, 1))
-                if deep_places:
-                    futs.append(pool.submit(hit_serper_places, q, city_label, 2))
-            if idx < 12:
-                futs.append(pool.submit(hit_ddgs_web, q, city_label, idx))
-
-        osm_fut = pool.submit(fetch_osm_supplement, categories, is_state, state_code, location)
-        npi_fut = pool.submit(fetch_npi_supplement, industry, state_code, cities)
-
-        for f in as_completed(futs):
-            res = f.result()
-            if isinstance(res, tuple):
-                items, err = res
-                if err:
-                    errors.add(err)
-                raw.extend(items)
-            else:
-                raw.extend(res)
-
-        raw.extend(osm_fut.result())
-        raw.extend(npi_fut.result())
-
-    if errors:
-        st.info(f"Serper Status: {', '.join(errors)} | Active Engines: OpenStreetMap + Live Web + NPI")
-
-    ded, seen_names = dict(), set()
-    for it in raw:
-        d = root_domain(it["Website"])
-        nk = re.sub(r"[^a-z0-9]", "", it["Business Name"].lower())
-        key = d if d else f"npi_{nk}_{it['Location']}"
-        if not key or key in ded or (nk and nk in seen_names):
-            if d in ded and not ded[d]["Phone"] and it["Phone"]:
-                ded[d]["Phone"] = it["Phone"]
-            continue
-        ded[key] = it
-        if nk:
-            seen_names.add(nk)
-
-    ordered = sorted(ded.values(), key=lambda x: (0 if x["Website"] else 1))
-    return ordered, state_code, len(q_pairs), list(errors)
 
