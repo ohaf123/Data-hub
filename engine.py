@@ -25,15 +25,15 @@ BAD_DOMAINS = {
 }
 
 AI_NICHE_MAP = {
-    "it": ["IT services", "managed IT provider", "software development", "cybersecurity", "cloud consulting"],
-    "tech": ["technology", "SaaS", "software agency", "IT consulting"],
-    "marketing": ["digital marketing", "SEO agency", "advertising agency", "branding studio", "social media agency"],
-    "real estate": ["real estate", "realtor", "property management", "commercial real estate"],
-    "construction": ["general contractor", "construction", "home builder", "remodeling"],
-    "dental": ["dental", "dentist", "orthodontist", "cosmetic dentistry"],
-    "health": ["home health", "medical clinic", "healthcare", "physical therapy"],
-    "legal": ["law firm", "attorney", "lawyer", "legal services"],
-    "finance": ["accounting", "CPA", "wealth management", "financial advisor"],
+    "it": ["IT services", "managed IT provider", "software development", "cybersecurity", "cloud consulting", "IT support"],
+    "tech": ["technology", "SaaS", "software agency", "IT consulting", "tech startup"],
+    "marketing": ["digital marketing", "SEO agency", "advertising agency", "branding studio", "social media agency", "PR firm"],
+    "real estate": ["real estate", "realtor", "property management", "commercial real estate", "realty"],
+    "construction": ["general contractor", "construction", "home builder", "remodeling", "commercial construction"],
+    "dental": ["dental", "dentist", "orthodontist", "cosmetic dentistry", "oral surgery"],
+    "health": ["home health", "medical clinic", "healthcare", "physical therapy", "urgent care"],
+    "legal": ["law firm", "attorney", "lawyer", "legal services", "litigation"],
+    "finance": ["accounting", "CPA", "wealth management", "financial advisor", "bookkeeping"],
 }
 
 STOP_WORDS = {"company", "companies", "service", "services", "agency", "agencies", "firm", "firms", "business", "businesses", "shop", "shops", "store", "stores", "in", "near", "best", "top"}
@@ -56,7 +56,7 @@ def expand_keyword(ind):
     if core in AI_NICHE_MAP:
         return AI_NICHE_MAP[core]
     stem = core[:-3] if core.endswith("ing") and len(core) > 5 else (core[:-1] if core.endswith("s") and len(core) > 4 else core)
-    return list(dict.fromkeys([core, stem, f"{core} company", f"{core} services", f"{core} contractor"]))
+    return list(dict.fromkeys([core, stem, f"{core} company", f"{core} services", f"{core} contractor", f"{core} agency"]))
 
 def expand_locations(loc):
     c = loc.strip().lower()
@@ -65,22 +65,36 @@ def expand_locations(loc):
     for _, (code, hubs) in STATE_HUBS.items():
         if c == code.lower():
             return code, hubs
-    p = [x.strip() for x in loc.split(",")]
-    return (p[1].upper() if len(p) == 2 and len(p[1]) == 2 else ""), [loc.strip()]
+    base = loc.strip()
+    p = [x.strip() for x in base.split(",")]
+    state_code = p[1].upper() if len(p) == 2 and len(p[1]) == 2 else ""
+    city_name = p[0]
+    suffix = f", {state_code}" if state_code else ""
+    quadrants = [
+        base,
+        f"North {city_name}{suffix}",
+        f"South {city_name}{suffix}",
+        f"East {city_name}{suffix}",
+        f"West {city_name}{suffix}",
+        f"Downtown {city_name}{suffix}",
+    ]
+    return state_code, quadrants
 
-def fetch_osm(terms, city, limit=500):
+def fetch_osm(terms, city, limit=1000):
     out = list()
+    if any(city.startswith(prefix) for prefix in ("North ", "South ", "East ", "West ", "Downtown ")):
+        return out
     try:
         g = requests.get(GEO_URL, params={"q": city, "format": "json", "limit": 1, "countrycodes": "us"}, headers=HEADERS, timeout=8).json()
         if not g:
             return out
         s, n, w, e = g[0]["boundingbox"]
-        stems = [re.sub(r"[^a-zA-Z0-9]", "", t) for t in terms[:2] if len(t) >= 3]
-        kw = "|".join(dict.fromkeys(stems))[:60]
+        stems = [re.sub(r"[^a-zA-Z0-9]", "", t) for t in terms[:3] if len(t) >= 3]
+        kw = "|".join(dict.fromkeys(stems))[:70]
         if not kw:
             return out
-        q = f'[out:json][timeout:18];(nwr["name"~"{kw}",i]({s},{w},{n},{e});nwr["shop"~"{kw}",i]({s},{w},{n},{e});nwr["craft"~"{kw}",i]({s},{w},{n},{e});nwr["office"~"{kw}",i]({s},{w},{n},{e});nwr["amenity"~"{kw}",i]({s},{w},{n},{e});nwr["healthcare"~"{kw}",i]({s},{w},{n},{e}););out center {limit};'
-        r = requests.post(MAP_URL, data={"data": q}, headers=HEADERS, timeout=20).json()
+        q = f'[out:json][timeout:20];(nwr["name"~"{kw}",i]({s},{w},{n},{e});nwr["shop"~"{kw}",i]({s},{w},{n},{e});nwr["craft"~"{kw}",i]({s},{w},{n},{e});nwr["office"~"{kw}",i]({s},{w},{n},{e});nwr["amenity"~"{kw}",i]({s},{w},{n},{e});nwr["healthcare"~"{kw}",i]({s},{w},{n},{e}););out center {limit};'
+        r = requests.post(MAP_URL, data={"data": q}, headers=HEADERS, timeout=22).json()
         for el in r.get("elements", list()):
             t = el.get("tags", dict())
             nm = t.get("name", "").strip()
@@ -96,6 +110,8 @@ def fetch_osm(terms, city, limit=500):
 
 def fetch_npi(ind, city, st_code, limit=40):
     out = list()
+    if any(city.startswith(prefix) for prefix in ("North ", "South ", "East ", "West ", "Downtown ")):
+        return out
     if not any(k in ind.lower() for k in HEALTH_KW):
         return out
     p = {"version": "2.1", "enumeration_type": "NPI-2", "taxonomy_description": ind, "city": city.split(",")[0].strip(), "limit": limit}
@@ -116,14 +132,14 @@ def fetch_npi(ind, city, st_code, limit=40):
 def fetch_web(terms, city):
     out = list()
     qs = list()
-    for t in terms[:4]:
-        qs.append(f'"{t}" "{city}" "contact"')
+    for t in terms[:5]:
+        qs.append(f'"{t}" "{city}" contact')
         qs.append(f'{t} in {city} official website')
         qs.append(f'{t} {city} linkedin facebook')
     bks = ["auto", "html", "lite"]
     for i, q in enumerate(qs):
         try:
-            time.sleep(random.uniform(0.15, 0.35))
+            time.sleep(random.uniform(0.1, 0.25))
             with DDGS() as d:
                 for r in d.text(q, region="us-en", backend=bks[i % 3], max_results=50):
                     h = r.get("href", "")
@@ -144,37 +160,27 @@ def resolve_site(biz):
     if 3 <= len(slug) <= 28:
         guess = f"https://www.{slug}.com"
         try:
-            r = requests.head(guess, headers=HEADERS, timeout=2.5, allow_redirects=True)
+            r = requests.head(guess, headers=HEADERS, timeout=2.0, allow_redirects=True)
             if r.status_code < 400 and is_valid_site(r.url):
                 biz["Website"] = f"{urlparse(r.url).scheme}://{urlparse(r.url).netloc}"
                 return biz
         except Exception:
             pass
-    try:
-        time.sleep(random.uniform(0.1, 0.3))
-        with DDGS() as d:
-            for r in d.text(f'"{biz["Business Name"]}" {biz["Location"]}', region="us-en", max_results=3):
-                h = r.get("href", "")
-                if is_valid_site(h):
-                    biz["Website"] = f"{urlparse(h).scheme}://{urlparse(h).netloc}"
-                    break
-    except Exception:
-        pass
     return biz
 
 def discover_businesses(ind, loc):
     st_code, cities = expand_locations(loc)
     terms = expand_keyword(ind)
     tasks = list()
-    with ThreadPoolExecutor(max_workers=12) as pool:
+    with ThreadPoolExecutor(max_workers=24) as pool:
         for c in cities:
-            tasks.extend([pool.submit(fetch_osm, terms, c, 500), pool.submit(fetch_npi, ind, c, st_code, 40), pool.submit(fetch_web, terms, c)])
+            tasks.extend([pool.submit(fetch_osm, terms, c, 1000), pool.submit(fetch_npi, ind, c, st_code, 40), pool.submit(fetch_web, terms, c)])
         raw = [x for f in as_completed(tasks) for x in f.result()]
 
-    no_site = [x for x in raw if not x["Website"]][:60]
+    no_site = [x for x in raw if not x["Website"]][:120]
     with_site = [x for x in raw if x["Website"]]
     if no_site:
-        with ThreadPoolExecutor(max_workers=20) as pool:
+        with ThreadPoolExecutor(max_workers=40) as pool:
             no_site = list(pool.map(resolve_site, no_site))
 
     ded, seen_names = dict(), set()
