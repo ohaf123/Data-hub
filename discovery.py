@@ -197,3 +197,37 @@ def run_full_discovery(industry, location, deep_places=True):
                 futs.append(pool.submit(hit_ddgs_web, q, city_label, idx))
 
         osm_fut = pool.submit(fetch_osm_supplement, categories, is_state, state_code, location)
+        npi_fut = pool.submit(fetch_npi_supplement, industry, state_code, cities)
+
+        for f in as_completed(futs):
+            res = f.result()
+            if isinstance(res, tuple):
+                items, err = res
+                if err:
+                    errors.add(err)
+                raw.extend(items)
+            else:
+                raw.extend(res)
+
+        raw.extend(osm_fut.result())
+        raw.extend(npi_fut.result())
+
+    if errors:
+        st.info(f"Serper Status: {', '.join(errors)} | Active Engines: OpenStreetMap + Live Web + NPI")
+
+    ded, seen_names = dict(), set()
+    for it in raw:
+        d = root_domain(it["Website"])
+        nk = re.sub(r"[^a-z0-9]", "", it["Business Name"].lower())
+        key = d if d else f"npi_{nk}_{it['Location']}"
+        if not key or key in ded or (nk and nk in seen_names):
+            if d in ded and not ded[d]["Phone"] and it["Phone"]:
+                ded[d]["Phone"] = it["Phone"]
+            continue
+        ded[key] = it
+        if nk:
+            seen_names.add(nk)
+
+    ordered = sorted(ded.values(), key=lambda x: (0 if x["Website"] else 1))
+    return ordered, state_code, len(q_pairs), list(errors)
+
