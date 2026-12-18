@@ -8,8 +8,8 @@ from states import STATE_HUBS
 from storage import root_domain
 from verifier import verify_phone
 
-SERPER_KEY = next((str(v).strip() for k, v in st.secrets.items() if "SERPER" in k.upper() and str(v).strip()), "")
-GEMINI_KEY = next((str(v).strip() for k, v in st.secrets.items() if "GEMINI" in k.upper() and str(v).strip()), "")
+SERPER_KEY = str(st.secrets.get("SERPER_API_KEY", "")).strip()
+GEMINI_KEY = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
 
 WEB_URL = "https://google." + "serper.dev" + "/search"
 MAP_URL = "https://google." + "serper.dev" + "/places"
@@ -211,6 +211,9 @@ def run_full_discovery(industry, location, deep_places=True):
 
         raw.extend(osm_fut.result())
         raw.extend(npi_fut.result())
+          if errors and not raw:
+        preview = f"{SERPER_KEY[:6]}..." if len(SERPER_KEY) > 6 else "EMPTY"
+        st.error(f"API Notice: {', '.join(errors)} (Key loaded: {preview})")
 
     ded, seen_names = dict(), set()
     for it in raw:
