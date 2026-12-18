@@ -20,6 +20,7 @@ try:
     from storage import save_businesses, query_vault, vault_stats
     from industries import INDUSTRY_TAXONOMY
     from states import STATE_HUBS
+    from vault_view import render_vault_browser
 
     total_vault, social_vault, email_vault = vault_stats()
 
@@ -32,6 +33,8 @@ try:
     m3.metric("Businesses With Emails", f"{email_vault:,}")
 
     st.divider()
+
+    render_vault_browser()
 
     preset_cats = ["Custom Keyword..."] + [c.title() for c in INDUSTRY_TAXONOMY.keys()]
     state_presets = ["Custom City or State..."] + [s.title() for s in STATE_HUBS.keys()]
