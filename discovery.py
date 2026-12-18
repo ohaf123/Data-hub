@@ -16,12 +16,12 @@ from verifier import verify_phone
 _raw_serper = str(st.secrets.get("SERPER_API_KEY", "")).strip()
 SERPER_KEY = "" if (not _raw_serper or _raw_serper.startswith(("paste_", "your_"))) else _raw_serper
 
-WEB_URL = "https://google." + "serper.dev" + "/search"
-MAP_URL = "https://google." + "serper.dev" + "/places"
-GEO_URL = "https://nominatim." + "openstreetmap.org" + "/search"
-OSM_URL = "https://overpass-api." + "de" + "/api/interpreter"
-NPI_URL = "https://npiregistry.cms." + "hhs.gov" + "/api/"
-CC_URL = "https://index." + "commoncrawl.org" + "/CC-MAIN-2025-51-index"
+WEB_URL = "https://" + "google.serper.dev" + "/search"
+MAP_URL = "https://" + "google.serper.dev" + "/places"
+GEO_URL = "https://" + "nominatim.openstreetmap.org" + "/search"
+OSM_URL = "https://" + "overpass-api.de" + "/api/interpreter"
+NPI_URL = "https://" + "npiregistry.cms.hhs.gov" + "/api/"
+CC_URL = "https://" + "index.commoncrawl.org" + "/CC-MAIN-2025-51-index"
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"}
 
@@ -54,7 +54,6 @@ def resolve_location(loc):
     suf = f", {st_code}" if st_code else ""
     return False, st_code, [base, f"North {city}{suf}", f"South {city}{suf}", f"East {city}{suf}", f"West {city}{suf}", f"Downtown {city}{suf}"]
 
-# 1. COMMON CRAWL INDEX SCRAPER (Billions of indexed domains, zero rate limits)
 def fetch_common_crawl(categories, location_label, limit=600):
     out = list()
     stems = [re.sub(r"[^a-zA-Z0-9]", "", c.split()[0].lower()) for c in categories[:3] if len(c.split()[0]) >= 3]
@@ -81,7 +80,6 @@ def fetch_common_crawl(categories, location_label, limit=600):
             continue
     return out
 
-# 2. PARALLEL CITY BOUNDING-BOX OPENSTREETMAP ENGINE (Fast, avoids state-wide timeout)
 def fetch_city_bbox_osm(categories, city):
     out = list()
     if any(city.startswith(p) for p in ("North ", "South ", "East ", "West ", "Downtown ")):
@@ -110,7 +108,6 @@ def fetch_city_bbox_osm(categories, city):
         pass
     return out
 
-# 3. CHAMBER OF COMMERCE & PUBLIC DIRECTORY SPIDER
 def spider_directory_page(dir_url, city_label):
     out = list()
     try:
@@ -189,3 +186,7 @@ def run_full_discovery(industry, location, deep_places=True):
     q_pairs = [(f"{categories[i % len(categories)]} in {c}", c) for i, c in enumerate(cities[:16])]
     raw = list()
 
+    with ThreadPoolExecutor(max_workers=30) as pool:
+        futs = [pool.submit(fetch_common_crawl, categories, location, 600)]
+        futs.append(pool.submit(fetch_npi_supplement, industry, state_code, cities))
+        for c in cities[:14]:
