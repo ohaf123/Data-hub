@@ -199,5 +199,62 @@ def fetch_npi_bulk(ind, state_code, cities):
 
 def fetch_web_hub(terms, city):
     out = list()
+    t0 = terms[0]
+    t1 = terms[1] if len(terms) > 1 else t0
     qs = [
-        f'"{terms[0]}" "{city}" contact',
+        f'"{t0}" "{city}" contact',
+        f'{t0} {city} official website',
+        f'{t1} {city} phone email',
+        f'{t0} {city} linkedin facebook',
+    ]
+    bks = ["auto", "html", "lite"]
+    for i, q in enumerate(qs):
+        try:
+            time.sleep(random.uniform(0.1, 0.25))
+            with DDGS() as d:
+                for r in d.text(q, region="us-en", backend=bks[i % 3], max_results=50):
+                    h = r.get("href", "")
+                    if is_valid_site(h):
+                        tt = re.split(r"[|\-\–\—:]", r.get("title", ""))[0].strip()
+                        out.append({
+                            "Business Name": tt if 2 < len(tt) < 65 else root_domain(h),
+                            "Website": f"{urlparse(h).scheme}://{urlparse(h).netloc}",
+                            "Phone": verify_phone(r.get("body", "")),
+                            "Location": city,
+                        })
+        except Exception:
+            continue
+    return out
+
+def discover_businesses(ind, loc):
+    is_state, st_code, cities = expand_locations(loc)
+    terms = expand_keyword(ind)
+    city_filter = "" if is_state else loc.split(",")[0].strip()
+    raw = list()
+
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        futs = [
+            pool.submit(fetch_statewide_osm, terms, is_state, st_code, loc, 12000),
+            pool.submit(fetch_overture, terms, st_code, city_filter, 3000),
+            pool.submit(fetch_npi_bulk, ind, st_code, cities),
+        ]
+        for c in cities[:18]:
+            futs.append(pool.submit(fetch_web_hub, terms, c))
+        for f in as_completed(futs):
+            raw.extend(f.result())
+
+    ded, seen_names = dict(), set()
+    for it in raw:
+        d = root_domain(it["Website"])
+        nkey = re.sub(r"[^a-z0-9]", "", it["Business Name"].lower())
+        key = d if d else f"dir_{nkey}_{it['Location']}"
+        if not key or key in ded or (nkey and nkey in seen_names):
+            if d in ded and not ded[d]["Phone"] and it["Phone"]:
+                ded[d]["Phone"] = it["Phone"]
+            continue
+        ded[key] = it
+        if nkey:
+            seen_names.add(nkey)
+
+    ordered = sorted(ded.values(), key=lambda x: (0 if x["Website"] else 1))
+    return ordered, len(cities)
