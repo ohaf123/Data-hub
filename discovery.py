@@ -14,8 +14,8 @@ GEMINI_KEY = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
 WEB_URL = "https://google." + "serper.dev" + "/search"
 MAP_URL = "https://google." + "serper.dev" + "/places"
 GEMINI_URL = "https://generativelanguage." + "googleapis.com" + "/v1beta/models/gemini-2.5-flash:generateContent"
-OSM_URL = "https://overpass-api." + "de/api/interpreter"
-NPI_URL = "https://npiregistry.cms." + "hhs.gov/api/"
+OSM_URL = "https://overpass-api." + "de" + "/api/interpreter"
+NPI_URL = "https://npiregistry.cms." + "hhs.gov" + "/api/"
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"}
 
@@ -211,22 +211,6 @@ def run_full_discovery(industry, location, deep_places=True):
 
         raw.extend(osm_fut.result())
         raw.extend(npi_fut.result())
-          if errors and not raw:
+
+    if errors and not raw:
         preview = f"{SERPER_KEY[:6]}..." if len(SERPER_KEY) > 6 else "EMPTY"
-        st.error(f"API Notice: {', '.join(errors)} (Key loaded: {preview})")
-
-    ded, seen_names = dict(), set()
-    for it in raw:
-        d = root_domain(it["Website"])
-        nk = re.sub(r"[^a-z0-9]", "", it["Business Name"].lower())
-        key = d if d else f"npi_{nk}_{it['Location']}"
-        if not key or key in ded or (nk and nk in seen_names):
-            if d in ded and not ded[d]["Phone"] and it["Phone"]:
-                ded[d]["Phone"] = it["Phone"]
-            continue
-        ded[key] = it
-        if nk:
-            seen_names.add(nk)
-
-    ordered = sorted(ded.values(), key=lambda x: (0 if x["Website"] else 1))
-    return ordered, state_code, len(q_pairs), list(errors)
