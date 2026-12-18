@@ -13,9 +13,9 @@ from enricher import verify_phone, enrich_batch
 SERPER_API_KEY = st.secrets.get("SERPER_API_KEY", "")
 GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
 
-GEMINI_URL = "https://generativelanguage." + "https://googleapis.com"
-SERPER_SEARCH_URL = "https://google." + "serper.dev/search"
-SERPER_PLACES_URL = "https://google." + "serper.dev/places"
+GEMINI_URL = "https://googleapis.com"
+SERPER_SEARCH_URL = "https://serper.dev"
+SERPER_PLACES_URL = "https://serper.dev"
 
 BAD_DOMAINS = {
     "yelp.com", "yellowpages.com", "bbb.org", "mapquest.com", "facebook.com", "linkedin.com",
