@@ -9,7 +9,6 @@ from states import STATE_HUBS
 from enricher import verify_phone, enrich_batch
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"}
-GEO_URL = "https://nominatim." + "openstreetmap.org/search"
 MAP_URL = "https://overpass-api." + "de/api/interpreter"
 NPI_URL = "https://npiregistry.cms." + "hhs.gov/api/"
 
@@ -20,20 +19,19 @@ BAD_DOMAINS = {
     "wikipedia.org", "reddit.com", "healthgrades.com", "zocdoc.com", "vitals.com", "webmd.com",
     "npidb.org", "angi.com", "homeadvisor.com", "thumbtack.com", "houzz.com", "porch.com",
     "nextdoor.com", "manta.com", "superpages.com", "whitepages.com", "alignable.com",
-    "birdeye.com", "expertise.com", "clutch.co", "g2.com", "capterra.com", "trustpilot.com",
-    "sharecare.com", "care.com", "caring.com", "seniorly.com", "aplaceformom.com"
+    "birdeye.com", "expertise.com", "clutch.co", "g2.com", "capterra.com", "trustpilot.com"
 }
 
 AI_NICHE_MAP = {
-    "it": ["IT services", "managed IT provider", "software development", "cybersecurity", "cloud consulting", "IT support"],
-    "tech": ["technology", "SaaS", "software agency", "IT consulting", "tech startup"],
-    "marketing": ["digital marketing", "SEO agency", "advertising agency", "branding studio", "social media agency", "PR firm"],
-    "real estate": ["real estate", "realtor", "property management", "commercial real estate", "realty"],
-    "construction": ["general contractor", "construction", "home builder", "remodeling", "commercial construction"],
-    "dental": ["dental", "dentist", "orthodontist", "cosmetic dentistry", "oral surgery"],
-    "health": ["home health", "medical clinic", "healthcare", "physical therapy", "urgent care"],
-    "legal": ["law firm", "attorney", "lawyer", "legal services", "litigation"],
-    "finance": ["accounting", "CPA", "wealth management", "financial advisor", "bookkeeping"],
+    "it": ["IT services", "managed IT", "software", "cybersecurity", "cloud consulting", "tech support"],
+    "tech": ["technology", "SaaS", "software", "IT consulting", "digital"],
+    "marketing": ["marketing", "SEO", "advertising", "branding", "social media", "PR"],
+    "real estate": ["real estate", "realtor", "property management", "realty"],
+    "construction": ["contractor", "construction", "builder", "remodeling", "roofing", "plumbing"],
+    "dental": ["dental", "dentist", "orthodontist", "dentistry"],
+    "health": ["health", "medical", "clinic", "healthcare", "therapy", "nursing"],
+    "legal": ["law", "attorney", "lawyer", "legal"],
+    "finance": ["accounting", "CPA", "wealth management", "financial", "bookkeeping"],
 }
 
 STOP_WORDS = {"company", "companies", "service", "services", "agency", "agencies", "firm", "firms", "business", "businesses", "shop", "shops", "store", "stores", "in", "near", "best", "top"}
@@ -56,7 +54,7 @@ def expand_keyword(ind):
     if core in AI_NICHE_MAP:
         return AI_NICHE_MAP[core]
     stem = core[:-3] if core.endswith("ing") and len(core) > 5 else (core[:-1] if core.endswith("s") and len(core) > 4 else core)
-    return list(dict.fromkeys([core, stem, f"{core} company", f"{core} services", f"{core} contractor", f"{core} agency"]))
+    return list(dict.fromkeys([core, stem, f"{core} company", f"{core} services", f"{core} contractor"]))
 
 def expand_locations(loc):
     c = loc.strip().lower()
@@ -65,77 +63,90 @@ def expand_locations(loc):
     for _, (code, hubs) in STATE_HUBS.items():
         if c == code.lower():
             return code, hubs
-    base = loc.strip()
-    p = [x.strip() for x in base.split(",")]
+    p = [x.strip() for x in loc.split(",")]
     state_code = p[1].upper() if len(p) == 2 and len(p[1]) == 2 else ""
-    city_name = p[0]
-    suffix = f", {state_code}" if state_code else ""
-    quadrants = [
-        base,
-        f"North {city_name}{suffix}",
-        f"South {city_name}{suffix}",
-        f"East {city_name}{suffix}",
-        f"West {city_name}{suffix}",
-        f"Downtown {city_name}{suffix}",
-    ]
-    return state_code, quadrants
+    return state_code, [loc.strip()]
 
-def fetch_osm(terms, city, limit=1000):
+def fetch_statewide_osm(terms, state_code, fallback_loc, limit=15000):
     out = list()
-    if any(city.startswith(prefix) for prefix in ("North ", "South ", "East ", "West ", "Downtown ")):
+    stems = [re.sub(r"[^a-zA-Z0-9]", "", t) for t in terms[:3] if len(t) >= 3]
+    kw = "|".join(dict.fromkeys(stems))[:70]
+    if not kw:
         return out
     try:
-        g = requests.get(GEO_URL, params={"q": city, "format": "json", "limit": 1, "countrycodes": "us"}, headers=HEADERS, timeout=8).json()
-        if not g:
-            return out
-        s, n, w, e = g[0]["boundingbox"]
-        stems = [re.sub(r"[^a-zA-Z0-9]", "", t) for t in terms[:3] if len(t) >= 3]
-        kw = "|".join(dict.fromkeys(stems))[:70]
-        if not kw:
-            return out
-        q = f'[out:json][timeout:20];(nwr["name"~"{kw}",i]({s},{w},{n},{e});nwr["shop"~"{kw}",i]({s},{w},{n},{e});nwr["craft"~"{kw}",i]({s},{w},{n},{e});nwr["office"~"{kw}",i]({s},{w},{n},{e});nwr["amenity"~"{kw}",i]({s},{w},{n},{e});nwr["healthcare"~"{kw}",i]({s},{w},{n},{e}););out center {limit};'
-        r = requests.post(MAP_URL, data={"data": q}, headers=HEADERS, timeout=22).json()
+        if state_code:
+            area_block = f'area["ISO3166-2"="US-{state_code}"]->.searchArea;'
+            filter_area = "(area.searchArea)"
+        else:
+            area_block = f'area["name"="{fallback_loc.split(",")[0].strip()}"]->.searchArea;'
+            filter_area = "(area.searchArea)"
+
+        q = f"""
+        [out:json][timeout:45];
+        {area_block}
+        (
+          nwr["name"~"{kw}",i]{filter_area};
+          nwr["shop"~"{kw}",i]{filter_area};
+          nwr["craft"~"{kw}",i]{filter_area};
+          nwr["office"~"{kw}",i]{filter_area};
+          nwr["amenity"~"{kw}",i]{filter_area};
+          nwr["healthcare"~"{kw}",i]{filter_area};
+        );
+        out center {limit};
+        """
+        r = requests.post(MAP_URL, data={"data": q}, headers=HEADERS, timeout=50).json()
         for el in r.get("elements", list()):
             t = el.get("tags", dict())
             nm = t.get("name", "").strip()
+            if not nm:
+                continue
             st = (t.get("website") or t.get("contact:website") or "").strip()
             ph = verify_phone(t.get("phone") or t.get("contact:phone") or "")
-            if nm and st:
+            city_tag = t.get("addr:city") or fallback_loc
+            site_clean = ""
+            if st:
                 st = st if st.startswith("http") else "https://" + st
                 if is_valid_site(st):
-                    out.append({"Business Name": nm, "Website": f"{urlparse(st).scheme}://{urlparse(st).netloc}", "Phone": ph, "Location": city})
+                    site_clean = f"{urlparse(st).scheme}://{urlparse(st).netloc}"
+            if site_clean or ph:
+                out.append({"Business Name": nm, "Website": site_clean, "Phone": ph, "Location": f"{city_tag}, {state_code}" if state_code and state_code not in str(city_tag) else str(city_tag)})
     except Exception:
         pass
     return out
 
-def fetch_npi(ind, city, st_code, limit=40):
+def fetch_npi_bulk(ind, state_code, cities):
     out = list()
-    if any(city.startswith(prefix) for prefix in ("North ", "South ", "East ", "West ", "Downtown ")):
-        return out
     if not any(k in ind.lower() for k in HEALTH_KW):
         return out
-    p = {"version": "2.1", "enumeration_type": "NPI-2", "taxonomy_description": ind, "city": city.split(",")[0].strip(), "limit": limit}
-    if st_code:
-        p["state"] = st_code
-    try:
-        r = requests.get(NPI_URL, params=p, headers=HEADERS, timeout=8).json()
-        for it in r.get("results", list()):
-            org = it.get("basic", dict()).get("organization_name", "").strip()
-            ad = it.get("addresses", list())
-            ph = verify_phone(ad[0].get("telephone_number", "")) if ad else ""
-            if org:
-                out.append({"Business Name": org.title(), "Website": "", "Phone": ph, "Location": city})
-    except Exception:
-        pass
+    def pull_city(c):
+        res = list()
+        for skip in (0, 200, 400):
+            p = {"version": "2.1", "enumeration_type": "NPI-2", "taxonomy_description": ind, "city": c.split(",")[0].strip(), "limit": 200, "skip": skip}
+            if state_code:
+                p["state"] = state_code
+            try:
+                r = requests.get(NPI_URL, params=p, headers=HEADERS, timeout=10).json()
+                items = r.get("results", list())
+                if not items:
+                    break
+                for it in items:
+                    org = it.get("basic", dict()).get("organization_name", "").strip()
+                    ad = it.get("addresses", list())
+                    ph = verify_phone(ad[0].get("telephone_number", "")) if ad else ""
+                    if org:
+                        res.append({"Business Name": org.title(), "Website": "", "Phone": ph, "Location": c})
+            except Exception:
+                break
+        return res
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        for batch in pool.map(pull_city, cities[:15]):
+            out.extend(batch)
     return out
 
-def fetch_web(terms, city):
+def fetch_web_hub(terms, city):
     out = list()
-    qs = list()
-    for t in terms[:5]:
-        qs.append(f'"{t}" "{city}" contact')
-        qs.append(f'{t} in {city} official website')
-        qs.append(f'{t} {city} linkedin facebook')
+    qs = [f'"{terms[0]}" "{city}" contact', f'{terms[0]} {city} official website', f'{terms[0]} {city} linkedin facebook']
     bks = ["auto", "html", "lite"]
     for i, q in enumerate(qs):
         try:
@@ -150,48 +161,33 @@ def fetch_web(terms, city):
             continue
     return out
 
-def resolve_site(biz):
-    if biz["Website"]:
-        return biz
-    slug = re.sub(r"[^a-z0-9]", "", biz["Business Name"].lower())
-    for suffix in ("llc", "inc", "corp", "pc", "pllc", "pa", "ltd"):
-        if slug.endswith(suffix) and len(slug) > len(suffix) + 3:
-            slug = slug[:-len(suffix)]
-    if 3 <= len(slug) <= 28:
-        guess = f"https://www.{slug}.com"
-        try:
-            r = requests.head(guess, headers=HEADERS, timeout=2.0, allow_redirects=True)
-            if r.status_code < 400 and is_valid_site(r.url):
-                biz["Website"] = f"{urlparse(r.url).scheme}://{urlparse(r.url).netloc}"
-                return biz
-        except Exception:
-            pass
-    return biz
-
 def discover_businesses(ind, loc):
     st_code, cities = expand_locations(loc)
     terms = expand_keyword(ind)
-    tasks = list()
-    with ThreadPoolExecutor(max_workers=24) as pool:
-        for c in cities:
-            tasks.extend([pool.submit(fetch_osm, terms, c, 1000), pool.submit(fetch_npi, ind, c, st_code, 40), pool.submit(fetch_web, terms, c)])
-        raw = [x for f in as_completed(tasks) for x in f.result()]
+    raw = list()
 
-    no_site = [x for x in raw if not x["Website"]][:120]
-    with_site = [x for x in raw if x["Website"]]
-    if no_site:
-        with ThreadPoolExecutor(max_workers=40) as pool:
-            no_site = list(pool.map(resolve_site, no_site))
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        futs = [
+            pool.submit(fetch_statewide_osm, terms, st_code, loc, 15000),
+            pool.submit(fetch_npi_bulk, ind, st_code, cities),
+        ]
+        for c in cities[:15]:
+            futs.append(pool.submit(fetch_web_hub, terms, c))
+        for f in as_completed(futs):
+            raw.extend(f.result())
 
     ded, seen_names = dict(), set()
-    for it in with_site + no_site:
+    for it in raw:
         d = root_domain(it["Website"])
         nkey = re.sub(r"[^a-z0-9]", "", it["Business Name"].lower())
-        if not d or d in ded or (nkey and nkey in seen_names):
+        key = d if d else f"dir_{nkey}_{it['Location']}"
+        if not key or key in ded or (nkey and nkey in seen_names):
             if d in ded and not ded[d]["Phone"] and it["Phone"]:
                 ded[d]["Phone"] = it["Phone"]
             continue
-        ded[d] = it
+        ded[key] = it
         if nkey:
             seen_names.add(nkey)
-    return list(ded.values()), len(cities)
+
+    ordered = sorted(ded.values(), key=lambda x: (0 if x["Website"] else 1))
+    return ordered, len(cities)
